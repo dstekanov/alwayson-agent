@@ -1,0 +1,229 @@
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"strings"
+	"unicode"
+)
+
+// MCPServer is one --mcp-server value after validation.
+// Command is set for the stdio form and has exactly two fields:
+// the binary path and the fixed argument mcp-stdio.
+type MCPServer struct {
+	Name    string
+	URL     string
+	Command []string
+}
+
+// MCPHeader is one --mcp-header value after validation.
+// Value is kept for the HTTP client and is not part of flag or log text.
+type MCPHeader struct {
+	Server string
+	Key    string
+	Value  string
+}
+
+// stringList is a repeatable flag. Set accepts the raw text so the flag
+// package does not echo it back in an error. Validate parses it.
+type stringList []string
+
+func (l *stringList) String() string {
+	if l == nil || len(*l) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d value(s)", len(*l))
+}
+
+func (l *stringList) Set(v string) error {
+	*l = append(*l, v)
+	return nil
+}
+
+// HeaderValues returns the values stored for one server and header key.
+func (c Config) HeaderValues(server, key string) []string {
+	var out []string
+	for _, h := range c.MCPHeaders {
+		if h.Server == server && strings.EqualFold(h.Key, key) {
+			out = append(out, h.Value)
+		}
+	}
+	return out
+}
+
+func (c *Config) validateMCP() error {
+	servers, err := parseServers(c.serverArgs)
+	if err != nil {
+		return err
+	}
+	headers, err := parseHeaders(c.headerArgs, servers)
+	if err != nil {
+		return err
+	}
+	if err := validateListen(c.MCPListen); err != nil {
+		return err
+	}
+	c.MCPServers = servers
+	c.MCPHeaders = headers
+	return nil
+}
+
+func parseServers(raw []string) ([]MCPServer, error) {
+	seen := map[string]bool{}
+	out := make([]MCPServer, 0, len(raw))
+	for _, item := range raw {
+		server, err := parseMCPServer(item)
+		if err != nil {
+			return nil, err
+		}
+		if seen[server.Name] {
+			return nil, fmt.Errorf("duplicate --mcp-server name %q", server.Name)
+		}
+		seen[server.Name] = true
+		out = append(out, server)
+	}
+	return out, nil
+}
+
+func parseMCPServer(s string) (MCPServer, error) {
+	s = strings.TrimSpace(s)
+	name, rest, ok := strings.Cut(s, "=")
+	name = strings.TrimSpace(name)
+	rest = strings.TrimSpace(rest)
+	if !ok || name == "" || rest == "" || !safeName(name) {
+		return MCPServer{}, fmt.Errorf("invalid --mcp-server (want name=http://127.0.0.1:port[/path] or name=cmd:<binary> mcp-stdio)")
+	}
+	if strings.HasPrefix(rest, "cmd:") {
+		fields := strings.Fields(strings.TrimPrefix(rest, "cmd:"))
+		if len(fields) != 2 || fields[1] != "mcp-stdio" || !safeCommandPath(fields[0]) {
+			return MCPServer{}, fmt.Errorf("invalid --mcp-server stdio command (want name=cmd:<binary> mcp-stdio)")
+		}
+		return MCPServer{Name: name, Command: fields}, nil
+	}
+	u, err := url.Parse(rest)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return MCPServer{}, fmt.Errorf("invalid --mcp-server URL (want http://127.0.0.1:port/mcp or http://[::1]:port/mcp)")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return MCPServer{}, fmt.Errorf("invalid --mcp-server URL scheme (want http or https)")
+	}
+	if !literalLoopback(u.Hostname()) {
+		return MCPServer{}, fmt.Errorf("invalid --mcp-server URL host (want 127.0.0.1 or ::1)")
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/mcp"
+	}
+	u.RawPath = ""
+	return MCPServer{Name: name, URL: u.String()}, nil
+}
+
+func parseHeaders(raw []string, servers []MCPServer) ([]MCPHeader, error) {
+	known := map[string]bool{}
+	for _, server := range servers {
+		known[server.Name] = true
+	}
+	out := make([]MCPHeader, 0, len(raw))
+	for _, item := range raw {
+		header, err := parseMCPHeader(item)
+		if err != nil {
+			return nil, err
+		}
+		if !known[header.Server] {
+			return nil, fmt.Errorf("invalid --mcp-header server %q (not a configured --mcp-server)", header.Server)
+		}
+		out = append(out, header)
+	}
+	return out, nil
+}
+
+func parseMCPHeader(s string) (MCPHeader, error) {
+	s = strings.TrimSpace(s)
+	server, rest, ok := strings.Cut(s, ":")
+	server = strings.TrimSpace(server)
+	key, value, ok2 := strings.Cut(rest, "=")
+	key = strings.TrimSpace(key)
+	if !ok || !ok2 || !safeName(server) || key == "" || strings.ContainsAny(key, " \t\r\n") {
+		return MCPHeader{}, fmt.Errorf("invalid --mcp-header (want name:Key=Value)")
+	}
+	if credentialHeader(key) {
+		return MCPHeader{}, fmt.Errorf("invalid --mcp-header key %q (credential headers are not accepted on the command line)", key)
+	}
+	return MCPHeader{Server: server, Key: key, Value: value}, nil
+}
+
+func validateListen(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || !literalLoopback(host) {
+		return fmt.Errorf("invalid --mcp-listen (want 127.0.0.1:port or [::1]:port)")
+	}
+	n, err := parsePort(port)
+	if err != nil || n < 0 || n > 65535 {
+		return fmt.Errorf("invalid --mcp-listen port (want 0 through 65535)")
+	}
+	return nil
+}
+
+func parsePort(port string) (int, error) {
+	n := 0
+	if port == "" {
+		return 0, fmt.Errorf("empty port")
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("bad port")
+		}
+		n = n*10 + int(r-'0')
+		if n > 65535 {
+			return 0, fmt.Errorf("bad port")
+		}
+	}
+	return n, nil
+}
+
+func safeName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func safeCommandPath(path string) bool {
+	if path == "" || strings.ContainsAny(path, "\x00\r\n$`;|&<>") {
+		return false
+	}
+	return true
+}
+
+func credentialHeader(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	switch k {
+	case "authorization", "proxy-authorization", "cookie", "set-cookie":
+		return true
+	}
+	return strings.Contains(k, "token") ||
+		strings.Contains(k, "secret") ||
+		strings.Contains(k, "password") ||
+		strings.Contains(k, "api-key") ||
+		strings.Contains(k, "apikey")
+}
+
+func literalLoopback(host string) bool {
+	host = strings.Trim(host, "[]")
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	return ip.IsLoopback() && !ip.IsUnspecified()
+}

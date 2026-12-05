@@ -1,0 +1,35 @@
+# Binaries
+/bin/
+/alwayson
+*.exe
+*.test
+*.out
+
+# Coverage
+coverage.out
+coverage.html
+*.coverprofile
+
+# Local workspace files
+go.work
+go.work.sum
+
+# Editor and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Logs and secrets
+*.log
+.env
+.env.*
+*.pem
+
+# Local kube material
+*.kubeconfig
+kubeconfig
+
+# Isolated x-ray lab: model, snapshots, and logs
+.xray-learn/

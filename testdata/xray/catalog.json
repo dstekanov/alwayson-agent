@@ -1,0 +1,35 @@
+{
+  "entries": [
+    {
+      "name": "web-0",
+      "kind": "Service",
+      "text": "Service web-0 is the learning web pod. It calls payments when a request needs a charge.",
+      "attrs": {
+        "tier": "1",
+        "team": "learn",
+        "blast_radius": "0.4"
+      },
+      "calls": ["payments"]
+    },
+    {
+      "name": "payments",
+      "kind": "Service",
+      "text": "Service payments settles a charge for the learning catalog.",
+      "attrs": {
+        "tier": "2",
+        "team": "learn",
+        "blast_radius": "0.1"
+      }
+    },
+    {
+      "name": "web",
+      "kind": "Service",
+      "text": "Service web is a different frontend from the web-0 pod.",
+      "attrs": {
+        "tier": "3",
+        "team": "learn",
+        "blast_radius": "0.2"
+      }
+    }
+  ]
+}
