@@ -12,6 +12,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/dstekanov/alwayson-learn/internal/catalog"
 	"github.com/dstekanov/alwayson-learn/internal/gemini"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	mcpclient "github.com/dstekanov/alwayson-learn/internal/mcp/client"
@@ -130,5 +131,112 @@ func TestLiveActiveIssueReflection(t *testing.T) {
 	}
 	if strings.Contains(string(mustJSON(meter.Snapshot())), key) {
 		t.Fatal("usage snapshot contains the API key")
+	}
+}
+
+// TestLiveFlashPreviewReflection checks gemini-3-flash-preview on the
+// existing loop. It does not change the default reflection model.
+func TestLiveFlashPreviewReflection(t *testing.T) {
+	before := kubectlContext(t)
+	if before != "docker-desktop" {
+		t.Fatalf("kubectl context = %s", before)
+	}
+	key := loadEnvKey(t, "../../.env")
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	defer cancel()
+	log := zerolog.New(os.Stderr)
+	mgr := mcpclient.Dial(ctx, []mcpclient.ServerSpec{{Name: "xray", URL: "http://127.0.0.1:18086/mcp"}}, log, mcpclient.Options{Timeout: 15 * time.Second})
+	t.Cleanup(func() { _ = mgr.Close() })
+	mgr.Wait(ctx)
+	client := xray.New(mgr, "xray", "catalog", "session", log)
+	loader := prompt.New(prompt.Options{Store: prompt.XRay{Client: client}, Map: "session", Key: "reflection-system-prompt", TTL: time.Minute, Log: log})
+	loaded, loadErr := loader.Load(ctx)
+	if loadErr != nil || loaded.Status != prompt.StatusOK {
+		t.Logf("BLOCKER x-ray prompt load status=%s err=%v", loaded.Status, loadErr)
+	} else {
+		t.Logf("xray prompt version=%s hash=%s source=%s bytes=%d", loaded.Version, loaded.Hash, loaded.Source, len(loaded.Text))
+	}
+	rawPrompt, err := os.ReadFile("../../docs/reflection-system-prompt.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	referencePrompt := strings.TrimSpace(string(rawPrompt))
+	gen, err := gemini.NewGenerator(key, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Minute)
+	probeStart := time.Now()
+	probe, probeErr := gen.Generate(probeCtx, gemini.GenerateRequest{
+		Model:  "gemini-3-flash-preview",
+		System: "You may call get_issues to read open issues.",
+		Turns:  []gemini.Turn{{Role: "user", Text: "Call get_issues once, then stop."}},
+		Tools: []gemini.Tool{{
+			Name: "get_issues", Description: "Read open issues for this workspace.",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{"limit": map[string]any{"type": "integer"}}},
+		}},
+	})
+	probeCancel()
+	names := make([]string, 0, len(probe.Calls))
+	for _, call := range probe.Calls {
+		names = append(names, call.Name)
+	}
+	t.Logf("tool probe mode=AUTO elapsed_ms=%d err=%v reported=%s calls=%v input=%d output=%d thinking=%d", time.Since(probeStart).Milliseconds(), probeErr, probe.ReportedModel, names, probe.InputTokens, probe.OutputTokens, probe.ThinkingTokens)
+	if probeErr != nil || len(probe.Calls) == 0 {
+		t.Fatalf("gemini-3-flash-preview did not demonstrate tool calling: err=%v calls=%v", probeErr, names)
+	}
+	nodes, err := catalog.LoadFile("../../testdata/xray/catalog.json", "catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := catalog.NewStore()
+	cat.Replace(catalog.Snapshot{Source: "file", Map: "catalog", Nodes: nodes})
+	store := issue.NewStore()
+	events := observe.NewEventLog(0)
+	now := time.Now().UTC()
+	opened := store.OpenOrAppend(issue.Key{
+		Workspace: "kind-alwayson-learn", Cluster: "https://127.0.0.1:62961", Service: "web-0", Reason: "LearnRestart",
+		InvolvedKind: "Pod", InvolvedNamespace: "alwayson-learn", InvolvedName: "web-0",
+	}, "live", issue.ServiceInfo{Name: "web-0"}, issue.EventRef{EventUID: "live-flash-1", Count: 4, Reason: "LearnRestart"}, issue.Critical, now)
+	events.Observe(observe.EventRecord{
+		Workspace: "kind-alwayson-learn", Cluster: "https://127.0.0.1:62961", UID: "live-flash-1",
+		Reason: "LearnRestart", Message: "synthetic warning for the model check", Service: "web-0",
+		InvolvedKind: "Pod", InvolvedNamespace: "alwayson-learn", InvolvedName: "web-0", SeriesCount: 4, LastSeen: now,
+	})
+	run := func(name string, loaded prompt.Loaded, meter *usage.Tracker) {
+		t.Helper()
+		health := NewHealthStore()
+		runner := New(Config{
+			Model: "gemini-3-flash-preview", Workspace: "kind-alwayson-learn", Cluster: "https://127.0.0.1:62961",
+			MemoryMap: "session", Now: time.Now, PassTimeout: 5 * time.Minute, CallTimeout: 2 * time.Minute,
+			MaxTurns: 10, MaxToolCalls: 16,
+			Prompts: textPrompt{loaded},
+		}, Deps{
+			Model: GeminiModel{Gen: gen}, Memory: client, Issues: store, Events: events,
+			Services: observe.NewServiceCache(0), Catalog: cat, Health: health, Usage: meter,
+		}, log)
+		rec, runErr := runner.RunPass(ctx, triggerManual)
+		status, _, _ := health.Health()
+		t.Logf("%s status=%s submitted=%v source=%s summary=%q err=%v duration_ms=%d turns=%d tools=%d requests=%d input=%d output=%d cost=%.6f reported=%s memory_written=%d",
+			name, status, rec.Submitted, rec.SummarySource, rec.Summary, runErr, rec.Duration.Milliseconds(), rec.Turns, rec.ToolCalls, rec.Requests, rec.InputTokens, rec.OutputTokens, rec.EstimatedCost, rec.ReportedModel, rec.MemoryWritten)
+		t.Logf("%s trajectory=%s", name, strings.Join(rec.Trajectory, " | "))
+		t.Logf("%s usage=%s", name, mustJSON(meter.Snapshot()))
+		if runErr != nil || !rec.Submitted || status == statusFailed {
+			t.Fatalf("%s reflection did not submit: status=%s err=%v", name, status, runErr)
+		}
+		if claimsHealthy(rec.Summary, FactsFromIssues("current", []issue.Issue{opened.Issue})) && rec.SummarySource != "deterministic" {
+			t.Fatalf("%s claimed healthy while a critical issue is open: %s", name, rec.Summary)
+		}
+		if strings.Contains(string(mustJSON(meter.Snapshot())), key) {
+			t.Fatal("usage snapshot contains the API key")
+		}
+	}
+	run("reference-prompt", prompt.Loaded{Status: prompt.StatusOK, Text: referencePrompt, Hash: prompt.Hash(referencePrompt), Source: "reference-file"}, usage.New(usage.Config{Namespace: "alwayson-learn", Workspace: "flash-preview-reference", Log: zerolog.Nop()}))
+	if loadErr != nil || loaded.Status != prompt.StatusOK || strings.TrimSpace(loaded.Text) == "" {
+		t.Fatal("x-ray reflection prompt is not available for the second pass")
+	}
+	run("xray-prompt", loaded, usage.New(usage.Config{Namespace: "alwayson-learn", Workspace: "flash-preview-xray", Log: zerolog.Nop()}))
+	if after := kubectlContext(t); after != before {
+		t.Fatalf("kubectl context changed from %s to %s", before, after)
 	}
 }

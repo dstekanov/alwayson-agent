@@ -1236,5 +1236,60 @@ The model is called and the submit is accepted when `MaxInputTokens`, `MaxOutput
 
 A provider 504 includes no usage object. The pass still counts a request and an error, and it leaves the token counters at zero. Why is that the right accounting for a call the provider says was not completed?
 
+## REFLECTION MODEL CHECK RESULT
+
+Date: 2026-12-06
+
+### Decision
+
+The reflection loop was not changed. The check set `Config.Model` to `gemini-3-flash-preview` on the existing runner. No token cap, output cap, thinking budget, or dollar stop was added. The process default remains `gemini-3.8-flash`. This check does not switch that default.
+
+`GET /v1beta/models/gemini-3-flash-preview` returned 200. The model id is `models/gemini-3-flash-preview`, version `3-flash-preview-12-2025`. It supports `generateContent`. Input limit 1048576, output limit 65536, thinking enabled.
+
+A forced function-calling call (`mode ANY`, only `get_issues`) returned HTTP 504, `Deadline expired before operation could complete`, after 119098 ms, with no function call and no usage object. An unforced call on the same client returned one `get_issues` call in 1287 ms. Reported model `gemini-3-flash-preview`. Usage was 60 input tokens, 104 output tokens, of which 94 were thinking tokens.
+
+### Working configuration
+
+```text
+--reflection --reflection-model=gemini-3-flash-preview
+```
+
+The model name is sent unchanged to `generateContent` on `v1beta`. The request does not set `maxOutputTokens` or `thinkingBudget`. Caps stay unlimited unless `--model-limit` is set. The price table has no rate for this model, so the usage tracker reports `cost_status=unknown`. The pass record still multiplies tokens by the `gemini-3.8-flash` rate; that figure is not a price for `gemini-3-flash-preview`.
+
+### Reference prompt
+
+Prompt source `reference-file`, digest `2b2215424f0d57f968ea27f98c2265174bb32a2ecc504dfc13b344a6fe9c4428`. One open critical issue, `iss-1`, service `web-0`, reason `LearnRestart`. Tools were the process tools plus the live X-Ray client.
+
+`submit_reflection` was valid. Health status `degraded`. Summary: "The workspace is unhealthy due to a critical restart loop on the web-0 service." Memory writes 0. Two proposed memory operations were omitted. The status is degraded because `search_memory` and `recall_memory` returned tool errors. The summary was not a healthy claim.
+
+| Turn | Calls | Provider latency | Input tokens | Output tokens |
+|---|---|---|---|---|
+| 1 | `get_issues` 1, `get_services` 0, `list_reflection_memory` 0 | 1895 ms | 1861 | 303 |
+| 2 | `get_events` 1, `search_memory` error | 1477 ms | 2366 | 196 |
+| 3 | `get_services` 0, `recall_memory` error | 1556 ms | 2705 | 195 |
+| 4 | `get_predictions` error, `get_health` | 1384 ms | 2976 | 141 |
+| 5 | `get_dependencies` 1 | 1759 ms | 3207 | 236 |
+| 6 | `get_services` 0, `get_issues` 0 | 1259 ms | 3533 | 116 |
+| 7 | `submit_reflection` valid | 2666 ms | 3717 | 482 |
+
+Pass totals: 7 requests, 0 errors, 20365 input tokens, 1669 output tokens on the pass record. The tracker split that output into 470 candidate tokens and 1199 thinking tokens. Provider latency summed to 12.0 s. The log window was 16:13:04Z to 16:13:16Z. Reported model `gemini-3-flash-preview`.
+
+### X-Ray prompt
+
+The stored note loaded. Version `p07-1`, digest `2f42ed09c59f6648cfb2d6d4cca5f142d006983816eeca4e35888d1da9bb8d01`, source `session//memory/20261206T035240.098Z-system-prompt-reflection-system-prompt.md::20261206T035240.098Z-system-prompt-reflection-system-prompt`. The same critical issue and the same tools were used. The note was not overwritten.
+
+`submit_reflection` was valid. Health status `degraded`. Summary: "One critical issue (iss-1) is active on service web-0 due to LearnRestart events. The pod has experienced multiple restart instances." Memory writes 0. One proposed memory operation was omitted. `search_memory` and `recall_memory` again returned tool errors.
+
+| Turn | Calls | Provider latency | Input tokens | Output tokens |
+|---|---|---|---|---|
+| 1 | `get_issues` 1, `get_services` 0, `get_events` 1, `list_reflection_memory` 0 | 1786 ms | 1486 | 289 |
+| 2 | `get_services` 0, `get_dependencies` 1, `search_memory` error | 1536 ms | 2067 | 205 |
+| 3 | `get_health`, `recall_memory` error | 3565 ms | 2436 | 162 |
+| 4 | `submit_reflection` valid | 3015 ms | 2687 | 348 |
+
+Pass totals: 4 requests, 0 errors, 8676 input tokens, 1004 output tokens on the pass record. The tracker split that output into 315 candidate tokens and 689 thinking tokens. Provider latency summed to 9.9 s. The log window was 16:13:16Z to 16:13:26Z. Reported model `gemini-3-flash-preview`.
+
+`go test -tags live -count=1 -timeout 14m -run TestLiveFlashPreviewReflection ./internal/reflection` exited 0 in 24.3 s. kubectl stayed `docker-desktop`. No other model was called. Prompt 16 was not started.
+
 
 
