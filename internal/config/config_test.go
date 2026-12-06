@@ -219,7 +219,7 @@ func TestReflectionFlagsStayOffAndSeparate(t *testing.T) {
 	if cfg.Reflection || cfg.ReflectionModel != "gemini-3.8-flash" || cfg.ReflectionInterval != 3*time.Hour || cfg.ReflectionCheckInterval != 10*time.Minute || cfg.ReflectionMinEarlyGap != 30*time.Minute || cfg.ReflectionStaleAfter != 6*time.Hour || cfg.ReflectionTimeout != 5*time.Minute || cfg.ReflectionCallTimeout != 2*time.Minute || cfg.ReflectionStartDelay != time.Minute || cfg.ReflectionPromptKey != "reflection-system-prompt" || cfg.ReflectionPromptSeed != "" || cfg.ReflectionPromptTTL != 5*time.Minute {
 		t.Fatalf("defaults = %+v", cfg)
 	}
-	if cfg.ReflectionMaxRequests != 11 || cfg.ReflectionMaxInputTokens != 32000 || cfg.ReflectionMaxOutputTokens != 8000 || cfg.ReflectionMaxCost != 0.05 {
+	if cfg.ReflectionMaxRequests != 0 || cfg.ReflectionMaxInputTokens != 0 || cfg.ReflectionMaxOutputTokens != 0 || cfg.ReflectionMaxCost != 0 {
 		t.Fatalf("budget = %+v", cfg)
 	}
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)

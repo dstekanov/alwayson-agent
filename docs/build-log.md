@@ -1157,5 +1157,84 @@ A flush writes version 3 and the response is lost, then the process restarts and
 
 Stop. Prompt 16 is not approved.
 
+## Corrective — reference alignment
+
+Date: 2026-12-06
+
+### Decision
+
+The reflection pass follows the reference loop at `62aaf8a`. A pass stops on 10 model turns, 16 non-submit tool calls, the 5 minute pass timeout, the 2 minute call timeout, cancellation, or a model error. A 429, 503, or 504 is retried once for that turn. There is no cumulative request budget, input-token budget, output-token budget, or dollar budget. GenerateContent does not send `maxOutputTokens` or `thinkingBudget`.
+
+`submit_reflection` uses the reference output shape. `health_summary` is required. `evidence` may be the reference string or a list of ids. Messages, risks, issue actions, and rules are accepted and are not applied. Unknown JSON fields do not reject the call. A missing summary is still rejected. A false healthy claim is repaired once, then replaced with the deterministic summary. Memory writes stay limited to `add` of kind fact, pattern, theory, or question, and only when every evidence id was returned by `get_issues` or `get_events` in that pass. Replace, expire, and reject are not written. The model cannot call `forget` or `update_code_graph`.
+
+The system prompt is the X-Ray note. The loader caches it for the TTL and, after the TTL, uses the cached copy when a reload fails. Seed writes the file only when that key is absent. It does not overwrite the note that is already stored. The compiled digest registry is not a runtime gate. `docs/reflection-system-prompt.md` is the reference prompt text. The note already stored at `prompt:reflection-system-prompt` is still version `p07-1`, digest `2f42ed09c59f6648cfb2d6d4cca5f142d006983816eeca4e35888d1da9bb8d01`. It was not replaced.
+
+Usage is counted after the provider responds. An in-flight call is not reserved against a cap. Limits stay off unless `--model-limit` is set. Daily notes stay versioned. This client cannot replace a usage note without `forget`, and `forget` was not added. Load still keeps the latest valid version and does not sum older versions.
+
+The Gemini thought-signature round trip is unchanged. UI, chat, voice wiring, dependency tools, and the issue-change hook are unchanged.
+
+### Reference comparison
+
+| Behavior | Reference `62aaf8a` | This process after the change |
+|---|---|---|
+| Pass stop | 10 turns, 16 tool calls, 5m pass, 2m call, one retry of 429/503/504 | Same |
+| Output and thinking caps | Not sent | Not sent |
+| Submit schema | `PassOutput` from jsonschema: required `health_summary`, string `evidence`, optional memory, messages, risks, actions, rules | Same fields. Memory writes still require cited ids and do not forget |
+| Prompt | X-Ray note, seed on absence, TTL cache, stale cache if reload fails | Same. Digest match removed |
+| Usage | Check settled caps, record after the call. Reference defaults are conservative | Check settled caps, record after the call. Defaults are unlimited |
+| Usage notes | `Remember` replaces one note and forgets the old qn | Latest version is loaded. New flushes append a version. No `forget` |
+
+A copy of the reference client called `gemini-3.8-flash` with the reference prompt, one open critical issue, and `get_issues`, `get_events`, and `submit_reflection`. The turn timeout was 2 minutes. The call returned `Error 504, Message: Deadline expired before operation could complete., Status: DEADLINE_EXCEEDED` after 133756 ms. It made no function call. The original clone was not modified.
+
+### Observed result
+
+`go test -count=1 ./...` exited 0. `go vet ./...` exited 0. `go test -race -count=1` on the reflection, prompt, usage, gemini, chat, config, command, analyzer, ui, and xray packages exited 0. `make build` wrote `bin/alwayson`.
+
+Kind context `kind-alwayson-learn` answered `/readyz` with `ok`. The cluster was not recreated. kubectl's current context stayed `docker-desktop`.
+
+Trial process PID 64142, `http://127.0.0.1:18112/`, log `/tmp/alwayson-learn-trial/corrective.log`. Stopped with SIGTERM. The log does not contain the API key.
+
+| Step | Evidence |
+|---|---|
+| Informer | `event cache synced, watching events.k8s.io/v1` |
+| Warning | `pcorr-web0`, UID `fbd7add2-bee7-44e2-8e3f-0dd8baf90eee`, reason `LearnRestart`, count 4. Deleted after the trial |
+| Fact | `session//memory/20261206T153819.408Z-warning-web-0.md::20261206T153819.408Z-warning-web-0` |
+| Issue | `9ebc775d83126741e26a88f79a3fb39c/iss-1`, service `web-0`, blast `0.4`, starting severity `warning` |
+| Decision1 | `method=decisions`, model `models/gemini-decision-1`, 241 input, 0 output, 252 ms. Verdict `warning`, clamp false, severity stayed `warning` |
+| Catalog | `/api/graph?refresh=true` source `xray`, 3 nodes. Log `catalog refreshed` |
+| Chat | `gemini-3-flash-preview` called `get_version`, `get_health`, `get_issues`, `get_usage`, `get_services`. Answer names `iss-1`. 14958 input, 2148 output |
+| UI | `GET /` 200, CSP `default-src 'self'` |
+| Usage | Decision recorded 1 request and an estimate of $0.0000241. Caps on the snapshot are 0. No reservation blocked the call |
+
+Reflection against an open critical issue, using the reference prompt file (digest `2b2215424f0d57f968ea27f98c2265174bb32a2ecc504dfc13b344a6fe9c4428`) and the live tool surface, did not reach `submit_reflection`.
+
+| Attempt | Provider result | Latency | Tools | Usage object |
+|---|---|---|---|---|
+| 1, then its retry | HTTP 503, high demand, both times | 2894 ms, 3271 ms | none | none |
+| 2, then its retry | HTTP 504, deadline expired, on the returned error | 118143 ms, 118491 ms | none | none |
+| 3 | first call failed, retry HTTP 503 high demand | 118263 ms, 6150 ms | none | none |
+
+Each failed response counted a request and an error. Token fields stayed 0 because the provider sent no usage object. Memory writes were 0. These calls are not a completed reflection.
+
+### Limitations
+
+- No validated `submit_reflection` from `gemini-3.8-flash` in this session. The same 504 is returned by the reference client on an equivalent first turn. The failure is not the removed token cap.
+- The stored reflection prompt note is still `p07-1`. Seed does not overwrite it. A pass that loads that note uses the older text until the note is changed in X-Ray.
+- Usage persistence is still versioned. Replacing a note the way the reference does would call `forget` after the new write. That was not added.
+- Voice was not given a new live session. Chat, the UI, and the MCP listener were exercised. The upstream X-Ray MCP session connected.
+- No commit and no push. Prompt 16 was not started.
+
+### Experiment
+
+```bash
+go test -count=1 -v ./internal/reflection -run 'TestBudgetBoundaries/token_caps'
+```
+
+The model is called and the submit is accepted when `MaxInputTokens`, `MaxOutputTokens`, `MaxRequests`, and `MaxCostUSD` are set. The recorded request has `MaxOutputTokens` 0 and `ThinkingBudget` 0.
+
+### Knowledge check
+
+A provider 504 includes no usage object. The pass still counts a request and an error, and it leaves the token counters at zero. Why is that the right accounting for a call the provider says was not completed?
+
 
 

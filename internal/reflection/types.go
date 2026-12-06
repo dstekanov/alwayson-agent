@@ -5,13 +5,14 @@
 //
 // Counting, per pass:
 //   - A turn is one model round. A transient 429, 503, or 504 is retried
-//     once for that turn, as a second request, when request and token room
-//     remain. The cap is 10 turns.
-//   - A request is one GenerateContent attempt. The cap is 11, so a pass
-//     that uses every turn can afford one extra request in total.
-//   - A tool call is every function call the model emits, including an
-//     unknown name, invalid arguments, and submit_reflection. The cap is 16.
-//     A call past 16 is not dispatched and is not applied.
+//     once for that turn. The cap is 10 turns.
+//   - A tool call other than submit_reflection counts toward the cap of 16.
+//     A call past 16 is not dispatched. The pass still accepts a later
+//     valid submit_reflection.
+//
+// The pass stops on that turn cap, the tool cap's refusal to dispatch,
+// the pass timeout, cancellation, or a model error. There is no cumulative
+// token, request, or dollar budget.
 //
 // Health status is derived in this order: unavailable, failed, degraded,
 // stale, reviewed. The status is never "healthy".
@@ -28,32 +29,31 @@ import (
 )
 
 const (
-	maxTurnsDefault       = 10
-	maxToolCallsDefault   = 16
-	maxRequestsDefault    = 11
-	maxInputTokensDefault = 32000
-	maxOutputDefault      = 8000
-	outputReserveDefault  = 1024
+	maxTurnsDefault     = 10
+	maxToolCallsDefault = 16
 	// Published Gemini Developer API Standard rates for gemini-3.8-flash
 	// through 31 December 2026. Output includes thinking tokens. The figure
 	// is recorded on the pass. It is not a stop.
 	inputUSDPer1M      = 0.75
 	outputUSDPer1M     = 3.75
-	maxCostUSDDefault  = 0.05
 	maxProjectionBytes = 4096
 	maxProjectionItems = 8
 	maxStatementRunes  = 400
 	maxMemoryAdds      = 3
 	maxQueryRunes      = 200
 
-	toolIssues   = "get_issues"
-	toolEvents   = "get_events"
-	toolServices = "get_services"
-	toolDeps     = "get_dependencies"
-	toolSearch   = "search_memory"
-	toolRecall   = "recall_memory"
-	toolUsage    = "get_usage"
-	toolSubmit   = "submit_reflection"
+	toolIssues      = "get_issues"
+	toolEvents      = "get_events"
+	toolServices    = "get_services"
+	toolDeps        = "get_dependencies"
+	toolSearch      = "search_memory"
+	toolRecall      = "recall_memory"
+	toolUsage       = "get_usage"
+	toolHealth      = "get_health"
+	toolListMemory  = "list_reflection_memory"
+	toolPredictions = "get_predictions"
+	toolRules       = "get_rules"
+	toolSubmit      = "submit_reflection"
 
 	statusUnavailable = "unavailable"
 	statusFailed      = "failed"
@@ -160,20 +160,30 @@ type dependencySource interface {
 	Walk(name, qn, direction string, depth int) (catalog.Walk, error)
 }
 
-// submission is the only accepted terminal payload.
-// Unknown JSON fields reject the whole submission.
+// submission is the submit_reflection payload. It follows the reference
+// PassOutput. Unknown JSON fields are ignored. health_summary is required.
+// Memory writes are applied separately and may be skipped.
 type submission struct {
 	HealthSummary string     `json:"health_summary"`
-	Memory        []memoryOp `json:"memory"`
+	Memory        []memoryOp `json:"memory,omitempty"`
+	Messages      []any      `json:"messages,omitempty"`
+	Risks         []any      `json:"risks,omitempty"`
+	IssueActions  []any      `json:"issue_actions,omitempty"`
+	Rules         []any      `json:"rules,omitempty"`
 }
 
-// memoryOp is one derived note. Op must be add. Kind is not fact.
+// memoryOp is one proposed memory update. Evidence accepts the reference
+// string or a list of ids. Replace, expire, and reject are not written:
+// this process does not forget an existing note from a model request.
 type memoryOp struct {
-	Op        string   `json:"op"`
-	Kind      string   `json:"kind"`
-	Statement string   `json:"statement"`
-	Evidence  []string `json:"evidence"`
-	Service   string   `json:"service,omitempty"`
+	Op        string `json:"op"`
+	Key       string `json:"key,omitempty"`
+	Target    string `json:"target,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Statement string `json:"statement,omitempty"`
+	Evidence  idList `json:"evidence,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Service   string `json:"service,omitempty"`
 }
 
 // HealthRecord is the latest attempt and the last accepted summary.

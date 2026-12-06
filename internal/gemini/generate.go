@@ -220,13 +220,6 @@ func (g *Generator) Generate(ctx context.Context, req GenerateRequest) (Generate
 	}
 	off := false
 	cfg := &genai.GenerateContentConfig{AutomaticContinuation: &off}
-	if req.MaxOutputTokens > 0 {
-		cfg.MaxOutputTokens = req.MaxOutputTokens
-	}
-	if req.ThinkingBudget > 0 {
-		budget := req.ThinkingBudget
-		cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingBudget: &budget}
-	}
 	if system := strings.TrimSpace(req.System); system != "" {
 		cfg.SystemInstruction = &genai.Content{Parts: []*genai.Part{{Text: system}}}
 	}

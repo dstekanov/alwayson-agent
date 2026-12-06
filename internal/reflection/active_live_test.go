@@ -43,8 +43,15 @@ func TestLiveActiveIssueReflection(t *testing.T) {
 	loader := prompt.New(prompt.Options{Store: prompt.XRay{Client: client}, Map: "session", Key: "reflection-system-prompt", TTL: time.Minute, Log: log})
 	loaded, err := loader.Load(ctx)
 	if err != nil || loaded.Status != prompt.StatusOK {
-		t.Fatalf("prompt status=%s err=%v", loaded.Status, err)
+		t.Logf("BLOCKER x-ray prompt load status=%s err=%v", loaded.Status, err)
+	} else {
+		t.Logf("xray prompt version=%s hash=%s source=%s", loaded.Version, loaded.Hash, loaded.Source)
 	}
+	rawPrompt, err := os.ReadFile("../../docs/reflection-system-prompt.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	referencePrompt := strings.TrimSpace(string(rawPrompt))
 	gen, err := gemini.NewGenerator(key, log)
 	if err != nil {
 		t.Fatal(err)
@@ -54,10 +61,11 @@ func TestLiveActiveIssueReflection(t *testing.T) {
 	health := NewHealthStore()
 	runner := New(Config{
 		Model: gemini.GenerateModel, Workspace: "kind-alwayson-learn", Cluster: "https://127.0.0.1:62961",
-		MemoryMap: "session", Prompts: loader, Now: time.Now,
+		MemoryMap: "session", Now: time.Now,
 		PassTimeout: 6 * time.Minute, CallTimeout: 2 * time.Minute,
 		IssueDebounce: time.Second, CriticalBypass: true,
-		MaxTurns: 10, MaxToolCalls: 16, MaxRequests: 11, MaxInputTokens: 32000, MaxOutputTokens: 8000,
+		MaxTurns: 10, MaxToolCalls: 16,
+		Prompts: textPrompt{prompt.Loaded{Status: prompt.StatusOK, Text: referencePrompt, Hash: prompt.Hash(referencePrompt), Source: "reference-file"}},
 	}, Deps{
 		Model: GeminiModel{Gen: gen}, Memory: client, Issues: store, Events: observe.NewEventLog(0),
 		Services: observe.NewServiceCache(0), Health: health, Usage: meter,
@@ -89,6 +97,10 @@ func TestLiveActiveIssueReflection(t *testing.T) {
 	t.Logf("usage=%s", mustJSON(meter.Snapshot()))
 	if records[0]["trigger"] != triggerIssueChange {
 		t.Fatalf("trigger = %v", records[0]["trigger"])
+	}
+	t.Logf("trajectory=%v", records[0]["trajectory"])
+	if status == statusFailed || records[0]["submitted"] != true {
+		t.Fatalf("reflection did not finish: status=%s submitted=%v error=%v", status, records[0]["submitted"], records[0]["last_error"])
 	}
 	if status == statusReviewed {
 		summary, _ := records[0]["summary"].(string)

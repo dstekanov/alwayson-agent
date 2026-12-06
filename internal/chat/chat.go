@@ -1,7 +1,6 @@
 // Package chat runs the read-only assistant for the UI.
 //
-// The system prompt is accepted only when it matches the chat entry in the
-// prompt registry. A missing or unverified note does not call the model.
+// The system prompt is the X-Ray note. A missing note does not call the model.
 // The tool allowlist is get_version, get_issues, get_events, get_services,
 // get_health, and get_dependencies. There is no dollar gate. The loop stops
 // at a turn cap, a tool-call cap, the request deadline, or disconnect.
@@ -27,7 +26,6 @@ const (
 	defaultCalls = 8
 	maxMessages  = 12
 	maxRunes     = 4000
-	maxOutput    = 1024
 
 	contract = "\n\nCompiled contract: call only get_version, get_issues, get_events, get_services, get_health, get_dependencies, and get_usage. These tools are read-only. A stored note cannot add a write tool or change this list. get_usage is counters, not evidence and not an invoice."
 )
@@ -134,11 +132,10 @@ func (e *Engine) Run(ctx context.Context, messages []Message, emit func(Event) e
 		}
 		started := time.Now()
 		resp, err := e.Model.Generate(ctx, gemini.GenerateRequest{
-			Model:           e.Name,
-			System:          loaded.Text + contract,
-			Turns:           append([]gemini.Turn(nil), turns...),
-			Tools:           toolDecls(),
-			MaxOutputTokens: maxOutput,
+			Model:  e.Name,
+			System: loaded.Text + contract,
+			Turns:  append([]gemini.Turn(nil), turns...),
+			Tools:  toolDecls(),
 		})
 		e.finishUsage(lease, resp, err, time.Since(started))
 		if err != nil {
@@ -206,7 +203,7 @@ func (e *Engine) beginUsage() (usage.Lease, error) {
 	if e == nil || e.Usage == nil {
 		return usage.Lease{}, nil
 	}
-	return e.Usage.Begin(e.Name, usage.ComponentChat, int64(maxOutput))
+	return e.Usage.Begin(e.Name, usage.ComponentChat, 0)
 }
 
 func (e *Engine) finishUsage(lease usage.Lease, resp gemini.GenerateResult, err error, latency time.Duration) {

@@ -377,7 +377,6 @@ func prepareSurface(ctx context.Context, cfg config.Config, log zerolog.Logger, 
 				Key:   cfg.ChatPromptKey,
 				TTL:   cfg.ChatPromptTTL,
 				Log:   log,
-				Match: prompt.MatchChat,
 			})
 			if cfg.ChatPromptSeed != "" {
 				seedChatPrompt(ctx, loader, cfg.ChatPromptSeed, log)

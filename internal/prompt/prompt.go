@@ -1,5 +1,5 @@
-// Package prompt loads the reflection system prompt from an X-Ray note and
-// accepts it only when the full text matches the local registry.
+// Package prompt loads a system prompt from an X-Ray note.
+// A complete note is used as stored. The loader does not require a compiled digest.
 package prompt
 
 import (
@@ -82,7 +82,7 @@ type Loaded struct {
 }
 
 // Options configures a Loader. Now is the cache clock.
-// Match selects the registry entry. Nil uses the reflection registry.
+// Match is ignored. A stored note is accepted from its full text.
 type Options struct {
 	Store Store
 	Map   string
@@ -102,7 +102,6 @@ type Loader struct {
 	ttl       time.Duration
 	now       func() time.Time
 	log       zerolog.Logger
-	match     func(string) (Approval, bool)
 
 	mu     sync.Mutex
 	cached Loaded
@@ -119,10 +118,6 @@ func New(opts Options) *Loader {
 	if key == "" {
 		key = DefaultKey
 	}
-	match := opts.Match
-	if match == nil {
-		match = MatchApproved
-	}
 	return &Loader{
 		store:     opts.Store,
 		memoryMap: strings.TrimSpace(opts.Map),
@@ -130,13 +125,12 @@ func New(opts Options) *Loader {
 		ttl:       opts.TTL,
 		now:       now,
 		log:       opts.Log,
-		match:     match,
 	}
 }
 
-// Load returns the verified prompt. A cached copy younger than TTL is reused.
-// After the TTL, a failed read returns that failure and does not return the
-// expired copy.
+// Load returns the prompt. A cached copy younger than TTL is reused.
+// If x-ray fails after the TTL and a cached copy exists, that copy is used.
+// A missing prompt returns ErrMissing and does not reuse the cache.
 func (p *Loader) Load(ctx context.Context) (Loaded, error) {
 	if p == nil {
 		return Loaded{Status: StatusOutage}, fmt.Errorf("%w: loader is not configured", ErrOutage)
@@ -151,6 +145,16 @@ func (p *Loader) Load(ctx context.Context) (Loaded, error) {
 	p.mu.Unlock()
 	loaded, err := p.fetch(ctx)
 	if loaded.Status != StatusOK {
+		if loaded.Status == StatusOutage {
+			p.mu.Lock()
+			if p.cached.Status == StatusOK {
+				cached := p.cached
+				p.mu.Unlock()
+				p.log.Warn().Str("component", "prompt").Str("prompt_key", MemoryKey(p.key)).Msg("system prompt reload failed; using cached copy")
+				return cached, nil
+			}
+			p.mu.Unlock()
+		}
 		return loaded, err
 	}
 	p.mu.Lock()
@@ -166,14 +170,13 @@ type SeedResult struct {
 	Loaded Loaded
 }
 
-// Seed writes the approved file once, and only when a complete lookup found
-// no note with this memory key. An existing note is left in place, including
-// a note whose text is not approved. The write is one attempt.
+// Seed writes the file once, and only when a complete lookup found no note
+// with this memory key. An existing note is left in place. The write is one attempt.
 func (p *Loader) Seed(ctx context.Context, path string) (SeedResult, error) {
 	if p == nil {
 		return SeedResult{}, fmt.Errorf("%w: loader is not configured", ErrOutage)
 	}
-	text, approved, err := p.readApproved(path)
+	text, err := p.readSeed(path)
 	if err != nil {
 		return SeedResult{}, err
 	}
@@ -187,48 +190,43 @@ func (p *Loader) Seed(ctx context.Context, path string) (SeedResult, error) {
 		p.log.Info().Str("component", "prompt").Str("prompt_status", string(loaded.Status)).Str("prompt_key", MemoryKey(p.key)).Msg("prompt seed skipped")
 		return SeedResult{Wrote: false, Loaded: loaded}, nil
 	}
+	version, _ := VersionLine(text)
 	attrs := map[string]string{
-		"type":           Type,
-		"workspace":      Workspace,
-		"memory_key":     MemoryKey(p.key),
-		"source":         "seed",
-		"prompt_version": approved.Version,
-		"prompt_hash":    approved.SHA256,
+		"type":        Type,
+		"workspace":   Workspace,
+		"memory_key":  MemoryKey(p.key),
+		"source":      "seed",
+		"prompt_hash": Hash(text),
+	}
+	if version != "" {
+		attrs["prompt_version"] = version
 	}
 	if _, err := p.store.RememberPrompt(ctx, text, "system prompt "+p.key, attrs); err != nil {
 		return SeedResult{}, err
 	}
 	again, ferr := p.fetch(ctx)
-	if ferr != nil || again.Status != StatusOK || again.Hash != approved.SHA256 {
-		return SeedResult{Wrote: true, Loaded: again}, fmt.Errorf("%w: seed read-back status %s", ErrUnverified, again.Status)
+	if ferr != nil || again.Status != StatusOK || again.Hash != Hash(text) {
+		return SeedResult{Wrote: true, Loaded: again}, fmt.Errorf("%w: seed read-back status %s", ErrOutage, again.Status)
 	}
 	p.cached = again
 	p.at = p.now()
 	return SeedResult{Wrote: true, Loaded: again}, nil
 }
 
-func (p *Loader) readApproved(path string) (string, Approval, error) {
+func (p *Loader) readSeed(path string) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return "", Approval{}, fmt.Errorf("%w: seed path is empty", ErrUnverified)
+		return "", fmt.Errorf("%w: seed path is empty", ErrMissing)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", Approval{}, fmt.Errorf("reflection prompt seed: %w", err)
+		return "", fmt.Errorf("prompt seed: %w", err)
 	}
 	text := strings.TrimSpace(string(raw))
 	if text == "" {
-		return "", Approval{}, fmt.Errorf("%w: seed file is empty", ErrUnverified)
+		return "", fmt.Errorf("%w: seed file is empty", ErrMissing)
 	}
-	match := MatchApproved
-	if p != nil && p.match != nil {
-		match = p.match
-	}
-	approved, ok := match(text)
-	if !ok {
-		return "", Approval{}, fmt.Errorf("%w: seed file sha256 %s", ErrUnverified, Hash(text))
-	}
-	return text, approved, nil
+	return text, nil
 }
 
 func (p *Loader) fetch(ctx context.Context) (Loaded, error) {
@@ -264,19 +262,16 @@ func (p *Loader) fetch(ctx context.Context) (Loaded, error) {
 	if note.Attrs["type"] != Type || note.Attrs["workspace"] != Workspace {
 		return Loaded{Status: StatusUntrusted, Map: p.memoryMap, Key: key, Source: note.QN}, fmt.Errorf("%w: type or workspace", ErrUntrusted)
 	}
-	text := note.Text
-	if strings.TrimSpace(text) == "" || truncated(text) {
+	text := strings.TrimSpace(note.Text)
+	if text == "" || truncated(text) {
 		return Loaded{Status: StatusUntrusted, Map: p.memoryMap, Key: key, Source: note.QN}, fmt.Errorf("%w: full text unavailable", ErrUntrusted)
 	}
-	approved, ok := p.match(text)
-	if !ok {
-		return Loaded{Status: StatusUnverified, Map: p.memoryMap, Key: key, Source: note.QN}, fmt.Errorf("%w: full-text sha256 %s", ErrUnverified, Hash(text))
-	}
+	version, _ := VersionLine(text)
 	return Loaded{
 		Status:  StatusOK,
 		Text:    text,
-		Version: approved.Version,
-		Hash:    approved.SHA256,
+		Version: version,
+		Hash:    Hash(text),
 		Source:  note.QN,
 		Map:     p.memoryMap,
 		Key:     key,

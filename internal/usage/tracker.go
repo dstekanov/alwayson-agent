@@ -1,10 +1,10 @@
 // Package usage counts Gemini attempts for decision, reflection, chat, and voice.
 //
-// A call reserves one slot before it is sent. Settle writes the provider's
-// input, output, and thinking once and drops the reservation. Release drops
-// the reservation when the call was not sent. Caps are local flags. Zero means
-// unlimited, which is the process default. Costs use PriceTable and are not
-// an invoice. A model or a token split that is not in the table stays unknown.
+// A call checks the settled counters, then records the provider result after
+// the call. In-flight calls are not reserved against the cap. Caps are local
+// flags. Zero means unlimited, which is the process default. Costs use
+// PriceTable and are not an invoice. A model or a token split that is not in
+// the table stays unknown.
 package usage
 
 import (
@@ -207,15 +207,14 @@ func New(cfg Config) *Tracker {
 	}
 }
 
-// Begin reserves one request against the local caps. The reservation is not
-// a counted attempt until Finish. Release drops it when the call is not sent.
+// Begin checks settled usage against configured limits. It does not reserve
+// a request or an estimated token count. Finish records the provider result.
+// Release drops the lease when the call is not sent.
 func (t *Tracker) Begin(model, component string, estTokens int64) (Lease, error) {
 	if t == nil {
 		return Lease{}, nil
 	}
-	if estTokens < 0 {
-		estTokens = 0
-	}
+	_ = estTokens
 	model = normalizeModel(model)
 	if model == "" {
 		model = "unknown"
@@ -226,13 +225,13 @@ func (t *Tracker) Begin(model, component string, estTokens int64) (Lease, error)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
-	if err := t.allow(model, component, estTokens, now); err != nil {
+	if err := t.allow(model, component, now); err != nil {
 		return Lease{}, err
 	}
 	t.seq++
-	h := &hold{model: model, component: component, tokens: estTokens, at: now}
+	h := &hold{model: model, component: component, at: now}
 	t.holds[t.seq] = h
-	return Lease{id: t.seq, model: model, component: component, tokens: estTokens, at: now}, nil
+	return Lease{id: t.seq, model: model, component: component, at: now}, nil
 }
 
 // Finish records one sent attempt and drops its reservation.
@@ -297,21 +296,19 @@ func (t *Tracker) addLocked(model, component string, c counts, at time.Time) {
 	t.gen++
 }
 
-func (t *Tracker) allow(model, component string, est int64, now time.Time) error {
+func (t *Tracker) allow(model, component string, now time.Time) error {
 	lim := resolveLimit(model, t.cfg.Defaults, t.cfg.PerModel)
 	day := t.ensureDay(model, now)
 	min := t.ensureMinute(model, now)
-	holds, holdTk := t.holdsFor(model, now)
 	minReset := min.Start.Add(time.Minute)
 	nextDay := dayReset(now)
-	if err := t.reject(model, component, "rpm", "minute", min.Counts.Requests+int64(holds), int64(lim.RPM), minReset, now); err != nil {
+	if err := t.reject(model, component, "rpm", "minute", min.Counts.Requests, int64(lim.RPM), minReset, now); err != nil {
 		return err
 	}
-	tokenUsed := min.Counts.capTokens() + holdTk + est
-	if lim.TPM > 0 && tokenUsed > lim.TPM {
-		return t.reject(model, component, "tpm", "minute", tokenUsed, lim.TPM, minReset, now)
+	if err := t.reject(model, component, "tpm", "minute", min.Counts.capTokens(), lim.TPM, minReset, now); err != nil {
+		return err
 	}
-	if err := t.reject(model, component, "rpd", "day", day.All.Requests+int64(t.holdsDay(model, now)), int64(lim.RPD), nextDay, now); err != nil {
+	if err := t.reject(model, component, "rpd", "day", day.All.Requests, int64(lim.RPD), nextDay, now); err != nil {
 		return err
 	}
 	if lim.VoiceMin > 0 && component == ComponentVoice {

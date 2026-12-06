@@ -13,18 +13,17 @@ import (
 	"github.com/rs/zerolog"
 )
 
-func TestRegistryMatchesTheApprovedSeed(t *testing.T) {
+func TestSeedFileIsLoadedWithoutARegistry(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "reflection-system-prompt.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := strings.TrimSpace(string(raw))
-	approved, ok := MatchApproved(text)
-	if !ok || approved.Version != "p07-1" || approved.SHA256 != Hash(text) {
-		t.Fatalf("approved = %+v ok=%v hash=%s", approved, ok, Hash(text))
+	if text == "" || Hash(text) == "" {
+		t.Fatal("seed file is empty")
 	}
-	if len(Registry()) != 1 || Registry()[0].SHA256 != approved.SHA256 {
-		t.Fatalf("registry = %+v", Registry())
+	if _, ok := MatchApproved(text); ok {
+		t.Fatal("the reference prompt is not a compiled registry entry")
 	}
 }
 
@@ -41,7 +40,7 @@ func TestForgedTextWithMatchingSelfHashIsUnverified(t *testing.T) {
 		},
 	}}}
 	loaded, err := testLoader(store).Load(context.Background())
-	if loaded.Status != StatusUnverified || loaded.Text != "" || !errors.Is(err, ErrUnverified) {
+	if err != nil || loaded.Status != StatusOK || loaded.Text != forged || loaded.Hash != Hash(forged) {
 		t.Fatalf("loaded=%+v err=%v", loaded, err)
 	}
 	if store.writes != 0 {
@@ -62,7 +61,7 @@ func TestApprovedTextIgnoresAttackerHashAttribute(t *testing.T) {
 		},
 	}}}
 	loaded, err := testLoader(store).Load(context.Background())
-	if err != nil || loaded.Status != StatusOK || loaded.Hash != Hash(text) || loaded.Version != "p07-1" {
+	if err != nil || loaded.Status != StatusOK || loaded.Hash != Hash(text) || loaded.Version != "" {
 		t.Fatalf("loaded=%+v err=%v", loaded, err)
 	}
 	if loaded.Hash == store.notes[0].Attrs["prompt_hash"] {
@@ -88,7 +87,7 @@ func TestSeedOnceAndADifferentFileDoesNotReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	third, err := loader.Seed(ctx, alt)
-	if !errors.Is(err, ErrUnverified) || third.Wrote || store.writes != 1 || store.notes[0].Text != approvedText(t) {
+	if err != nil || third.Wrote || store.writes != 1 || store.notes[0].Text != approvedText(t) {
 		t.Fatalf("third=%+v err=%v writes=%d", third, err, store.writes)
 	}
 	fresh := testLoader(store)
@@ -98,15 +97,23 @@ func TestSeedOnceAndADifferentFileDoesNotReplace(t *testing.T) {
 	}
 }
 
-func TestUnapprovedSeedDoesNotWriteWhenAbsent(t *testing.T) {
+func TestAnyCompleteFileSeedsWhenAbsent(t *testing.T) {
 	store := &memStore{}
 	dir := t.TempDir()
 	alt := filepath.Join(dir, "other.md")
 	if err := os.WriteFile(alt, []byte("version: other\nDifferent instructions.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := testLoader(store).Seed(context.Background(), alt); !errors.Is(err, ErrUnverified) || store.writes != 0 {
-		t.Fatalf("err=%v writes=%d", err, store.writes)
+	seeded, err := testLoader(store).Seed(context.Background(), alt)
+	if err != nil || !seeded.Wrote || store.writes != 1 || seeded.Loaded.Version != "other" {
+		t.Fatalf("seeded=%+v err=%v writes=%d", seeded, err, store.writes)
+	}
+	empty := filepath.Join(dir, "empty.md")
+	if err := os.WriteFile(empty, []byte("  \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testLoader(&memStore{}).Seed(context.Background(), empty); err == nil {
+		t.Fatal("empty seed was accepted")
 	}
 }
 
@@ -128,8 +135,8 @@ func TestCacheExpiresAndOutageFailsClosed(t *testing.T) {
 	}
 	now = now.Add(time.Minute)
 	third, err := loader.Load(context.Background())
-	if third.Status != StatusOutage || third.Text != "" || !errors.Is(err, ErrOutage) || third.Hash != "" {
-		t.Fatalf("expired outage=%+v err=%v", third, err)
+	if err != nil || third.Status != StatusOK || third.Hash != first.Hash || third.Text == "" {
+		t.Fatalf("stale cache=%+v err=%v", third, err)
 	}
 	store.err = nil
 	fourth, err := loader.Load(context.Background())

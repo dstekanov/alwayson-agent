@@ -63,8 +63,8 @@ func TestGenerateContentPinsTheRequestAndDoesNotContinue(t *testing.T) {
 	if !strings.Contains(gotPath, GenerateModel) {
 		t.Fatalf("path = %s", gotPath)
 	}
-	if !strings.Contains(gotBody, `"maxOutputTokens":128`) || !strings.Contains(gotBody, `"thinkingBudget":1024`) {
-		t.Fatalf("body missing finite output or thinking cap: %s", gotBody)
+	if strings.Contains(gotBody, "maxOutputTokens") || strings.Contains(gotBody, "thinkingBudget") || strings.Contains(gotBody, "thinkingConfig") {
+		t.Fatalf("body set an output or thinking cap: %s", gotBody)
 	}
 	// v1.79.1 keeps AutomaticContinuation in the client. A nil flag would send
 	// another request when finishReason is CONTINUATION. One request is the proof.

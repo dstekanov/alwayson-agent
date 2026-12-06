@@ -141,10 +141,10 @@ func Default() Config {
 		ReflectionStartDelay:      time.Minute,
 		ReflectionPromptKey:       "reflection-system-prompt",
 		ReflectionPromptTTL:       5 * time.Minute,
-		ReflectionMaxRequests:     11,
-		ReflectionMaxInputTokens:  32000,
-		ReflectionMaxOutputTokens: 8000,
-		ReflectionMaxCost:         0.05,
+		ReflectionMaxRequests:     0,
+		ReflectionMaxInputTokens:  0,
+		ReflectionMaxOutputTokens: 0,
+		ReflectionMaxCost:         0,
 		ReflectionIssueDebounce:   45 * time.Second,
 		ReflectionCriticalBypass:  true,
 		UsageFlush:                time.Minute,
@@ -237,15 +237,15 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.ReflectionPromptSeed, "reflection-prompt-seed", c.ReflectionPromptSeed,
 		"Local approved file written once when the prompt note is absent. Example: docs/reflection-system-prompt.md.")
 	fs.DurationVar(&c.ReflectionPromptTTL, "reflection-prompt-ttl", c.ReflectionPromptTTL,
-		"How long a verified system prompt is cached. Default 5m. After it expires, a failed read fails the pass.")
+		"How long a loaded system prompt is cached. Default 5m. After it expires, a failed read uses the cached copy when one exists.")
 	fs.IntVar(&c.ReflectionMaxRequests, "reflection-max-requests", c.ReflectionMaxRequests,
-		"Maximum GenerateContent requests in one pass. A 429, 503, or 504 is retried once per turn when this cap and the token caps still have room. Default 11.")
+		"Accepted and ignored. A pass stops on the turn cap, the tool cap, the timeout, or cancellation. A 429, 503, or 504 is retried once per turn.")
 	fs.IntVar(&c.ReflectionMaxInputTokens, "reflection-max-input-tokens", c.ReflectionMaxInputTokens,
-		"Maximum input tokens in one pass, summed across the conversation, tool results, and retries. Default 32000.")
+		"Accepted and ignored. Input tokens are recorded and do not stop a pass.")
 	fs.IntVar(&c.ReflectionMaxOutputTokens, "reflection-max-output-tokens", c.ReflectionMaxOutputTokens,
-		"Maximum output tokens in one pass. Default 8000.")
+		"Accepted and ignored. The provider call does not set maxOutputTokens or a thinking budget.")
 	fs.Float64Var(&c.ReflectionMaxCost, "reflection-max-cost", c.ReflectionMaxCost,
-		"Retained flag. The pass records cost at the published Standard rate for gemini-3.8-flash ($0.75/1M input, $3.75/1M output including thinking) and does not stop on this amount.")
+		"Accepted and ignored. The pass records an estimate and does not stop on it.")
 	fs.DurationVar(&c.ReflectionIssueDebounce, "reflection-issue-debounce", c.ReflectionIssueDebounce,
 		"How long to batch issue open, close, merge, and severity changes before a reflection pass. Default 45s.")
 	fs.BoolVar(&c.ReflectionCriticalBypass, "reflection-critical-bypass", c.ReflectionCriticalBypass,

@@ -23,16 +23,19 @@ func TestTinyCapBlocksAndResets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tr.Begin("gemini-3.8-flash", ComponentChat, 4); err != nil {
+		t.Fatal(err)
+	}
+	in, out, think := int64(3), int64(1), int64(2)
+	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think, ProviderModel: "models/gemini-3.8-flash"})
 	if _, err := tr.Begin("gemini-3.8-flash", ComponentChat, 4); err == nil {
-		t.Fatal("second request was allowed inside the minute")
+		t.Fatal("settled request was allowed inside the minute")
 	} else {
 		var cap *CapError
 		if !errors.As(err, &cap) || cap.Limit != "rpm" || !cap.Reset.Equal(now.Truncate(time.Minute).Add(time.Minute)) {
 			t.Fatalf("cap = %+v", err)
 		}
 	}
-	in, out, think := int64(3), int64(1), int64(2)
-	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think, ProviderModel: "models/gemini-3.8-flash"})
 	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think})
 	snap := tr.Snapshot()
 	if len(snap.Models) != 1 || snap.Models[0].Requests != 1 || snap.Models[0].Input != 3 || snap.Models[0].Output != 1 || snap.Models[0].Thinking != 2 {
@@ -86,9 +89,9 @@ func TestUnknownModelIsNotPriced(t *testing.T) {
 	}
 }
 
-func TestConcurrentReservations(t *testing.T) {
+func TestSettledCapDoesNotReserveInFlightCalls(t *testing.T) {
 	tr := New(Config{Defaults: Limit{RPM: 1}, Now: func() time.Time { return time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC) }, Log: zerolog.Nop()})
-	var okN, badN int
+	var okN int
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
@@ -96,18 +99,21 @@ func TestConcurrentReservations(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_, err := tr.Begin("gemini-3.8-flash", ComponentReflection, 1)
-			mu.Lock()
-			if err != nil {
-				badN++
-			} else {
+			if err == nil {
+				mu.Lock()
 				okN++
+				mu.Unlock()
 			}
-			mu.Unlock()
 		}()
 	}
 	wg.Wait()
-	if okN != 1 || badN != 15 {
-		t.Fatalf("ok=%d bad=%d", okN, badN)
+	if okN != 16 {
+		t.Fatalf("in-flight begins = %d", okN)
+	}
+	in, out, think := int64(1), int64(0), int64(0)
+	tr.Finish(Lease{id: 1, model: "gemini-3.8-flash", component: ComponentReflection}, Actual{Input: &in, Output: &out, Thinking: &think})
+	if _, err := tr.Begin("gemini-3.8-flash", ComponentReflection, 1); err == nil {
+		t.Fatal("settled request did not hit rpm")
 	}
 }
 
@@ -213,9 +219,11 @@ func TestOutageKeepsDirtyAndUncertainDoesNotRepeat(t *testing.T) {
 func TestDayReset(t *testing.T) {
 	now := time.Date(2026, 12, 6, 23, 0, 0, 0, time.UTC)
 	tr := New(Config{Defaults: Limit{RPD: 1}, Now: func() time.Time { return now }, Log: zerolog.Nop()})
-	if _, err := tr.Begin("gemini-3.8-flash", ComponentChat, 1); err != nil {
+	lease, err := tr.Begin("gemini-3.8-flash", ComponentChat, 1)
+	if err != nil {
 		t.Fatal(err)
 	}
+	tr.Finish(lease, Actual{})
 	if _, err := tr.Begin("gemini-3.8-flash", ComponentChat, 1); err == nil {
 		t.Fatal("rpd allowed a second request")
 	}

@@ -98,18 +98,6 @@ func (c Config) withDefaults() Config {
 	if c.MaxToolCalls <= 0 {
 		c.MaxToolCalls = maxToolCallsDefault
 	}
-	if c.MaxRequests <= 0 {
-		c.MaxRequests = maxRequestsDefault
-	}
-	if c.MaxInputTokens <= 0 {
-		c.MaxInputTokens = maxInputTokensDefault
-	}
-	if c.MaxOutputTokens <= 0 {
-		c.MaxOutputTokens = maxOutputDefault
-	}
-	if c.MaxCostUSD <= 0 {
-		c.MaxCostUSD = maxCostUSDDefault
-	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
@@ -332,8 +320,9 @@ func (r *Runner) snapshot() Snapshot {
 }
 
 type passRun struct {
-	r   *Runner
-	rec *HealthRecord
+	r           *Runner
+	rec         *HealthRecord
+	fingerprint string
 }
 
 func (r *Runner) pass(ctx context.Context, trigger string, snap Snapshot) HealthRecord {
@@ -378,8 +367,8 @@ func (r *Runner) pass(ctx context.Context, trigger string, snap Snapshot) Health
 	services := map[string]bool{}
 	evidenceOK := false
 	repairs := 0
-	b := newBudget(r.cfg.MaxRequests, r.cfg.MaxInputTokens, r.cfg.MaxOutputTokens, r.cfg.MaxCostUSD)
-	run := &passRun{r: r, rec: &rec}
+	usedTools := 0
+	run := &passRun{r: r, rec: &rec, fingerprint: snap.Fingerprint}
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
 			rec.AttemptError = err.Error()
@@ -387,27 +376,14 @@ func (r *Runner) pass(ctx context.Context, trigger string, snap Snapshot) Health
 			break
 		}
 		force := ""
-		if turn == r.cfg.MaxTurns-1 {
+		if turn == r.cfg.MaxTurns-1 || repairs > 0 {
 			force = toolSubmit
 		}
-		estIn := EstimateTokens(conversationBytes(system, turns))
-		estOut := b.outputReserve()
-		if err := b.room(estIn, estOut); err != nil {
-			rec.AttemptError = err.Error()
-			rec.Trajectory = append(rec.Trajectory, "budget blocked before call")
-			break
-		}
-		resp, err := r.generate(ctx, system, turns, force, &b, estIn, estOut, b.outputLeft())
-		copyBudget(&rec, b)
+		resp, err := r.generate(ctx, system, turns, force, &rec)
 		if err != nil {
 			rec.EvidenceOK = evidenceOK
 			rec.AttemptError = err.Error()
 			rec.Trajectory = append(rec.Trajectory, "model error")
-			break
-		}
-		if b.exceeded() {
-			rec.AttemptError = "reflection budget exceeded"
-			rec.Trajectory = append(rec.Trajectory, "budget exceeded after call")
 			break
 		}
 		if resp.ReportedModel != "" {
@@ -417,11 +393,24 @@ func (r *Runner) pass(ctx context.Context, trigger string, snap Snapshot) Health
 		turns = append(turns, Turn{Role: "model", Text: resp.Text, Calls: resp.Calls, Raw: resp.Raw})
 		rec.Trajectory = append(rec.Trajectory, fmt.Sprintf("turn %d calls=%d", rec.Turns, len(resp.Calls)))
 		if len(resp.Calls) == 0 {
-			if turn == r.cfg.MaxTurns-1 {
+			if out, ok := parseTextOutput(resp.Text); ok {
+				if vErr := validateSubmission(&out); vErr == nil {
+					done, problem := run.acceptSubmit(ctx, out, evidence, services, evidenceOK, &repairs, turn)
+					if problem != "" {
+						turns = append(turns, Turn{Role: "user", Text: problem})
+					}
+					if done {
+						return rec
+					}
+					continue
+				}
+			}
+			repairs++
+			if repairs > 2 || turn == r.cfg.MaxTurns-1 {
 				rec.AttemptError = "no submit_reflection call"
 				break
 			}
-			turns = append(turns, Turn{Role: "user", Text: "Call submit_reflection as the only tool call in the response."})
+			turns = append(turns, Turn{Role: "user", Text: "Call submit_reflection now with your result."})
 			continue
 		}
 		type countedCall struct {
@@ -438,63 +427,51 @@ func (r *Runner) pass(ctx context.Context, trigger string, snap Snapshot) Health
 			if len(resp.Calls) != 1 {
 				turns = append(turns, toolMessage(resp.Calls, "submit_reflection must be the only call in the response"))
 				rec.Trajectory = append(rec.Trajectory, "submit rejected: not the only call")
+				repairs++
+				if repairs > 2 {
+					rec.AttemptError = "submit_reflection must be the only call"
+					break
+				}
 				continue
-			}
-			if counted[0].n > r.cfg.MaxToolCalls {
-				rec.AttemptError = "tool budget exhausted"
-				rec.Trajectory = append(rec.Trajectory, "submit not applied: tool budget exhausted")
-				break
 			}
 			sub, decErr := decodeSubmission(resp.Calls[0].Args)
 			if decErr != nil {
 				turns = append(turns, toolMessage(resp.Calls, decErr.Error()))
 				rec.Trajectory = append(rec.Trajectory, "submit malformed")
+				repairs++
+				if repairs > 2 {
+					rec.AttemptError = decErr.Error()
+					break
+				}
 				continue
 			}
-			if vErr := validateSubmission(sub, evidence, services); vErr != nil {
+			if vErr := validateSubmission(&sub); vErr != nil {
 				turns = append(turns, toolMessage(resp.Calls, vErr.Error()))
 				rec.Trajectory = append(rec.Trajectory, "submit rejected: "+vErr.Error())
+				repairs++
+				if repairs > 2 {
+					rec.AttemptError = vErr.Error()
+					break
+				}
 				continue
 			}
-			current := r.snapshot()
-			currentFacts := FactsFromIssues("current", current.OpenIssues)
-			if claimsHealthy(sub.HealthSummary, currentFacts) {
-				if repairs < 1 && turn < r.cfg.MaxTurns-1 {
-					repairs++
-					turns = append(turns, toolMessage(resp.Calls, "health_summary contradicts the current issue facts. Do not claim the workspace is healthy or that there are no open issues. Current facts: "+string(mustJSON(currentFacts))))
-					rec.Trajectory = append(rec.Trajectory, "submit rejected: false healthy claim")
-					continue
-				}
-				rec.Summary = DeterministicSummary(current.OpenIssues)
-				rec.SummaryAt = r.cfg.Now()
-				rec.SummarySource = "deterministic"
-				rec.Submitted = false
-				rec.EvidenceOK = evidenceOK
-				rec.AttemptError = "health summary contradicted open issues"
-				rec.Trajectory = append(rec.Trajectory, "deterministic summary")
+			done, problem := run.acceptSubmit(ctx, sub, evidence, services, evidenceOK, &repairs, turn)
+			if problem != "" {
+				turns = append(turns, toolMessage(resp.Calls, problem))
+			}
+			if done {
 				return rec
 			}
-			nowSnap := current
-			rec.Submitted = true
-			rec.Summary = strings.Join(strings.Fields(sub.HealthSummary), " ")
-			rec.SummaryAt = r.cfg.Now()
-			rec.EvidenceOK = evidenceOK
-			rec.Trajectory = append(rec.Trajectory, "submit valid")
-			if nowSnap.Fingerprint != snap.Fingerprint {
-				rec.SnapshotMoved = true
-				rec.Trajectory = append(rec.Trajectory, "snapshot moved; no writes")
-				return rec
-			}
-			run.applyMemory(ctx, sub)
-			return rec
+			continue
 		}
 		var results []ToolResult
-		over := false
 		for _, item := range counted {
-			if item.n > r.cfg.MaxToolCalls {
-				over = true
+			if item.call.Name != toolSubmit {
+				usedTools++
+			}
+			if item.call.Name != toolSubmit && usedTools > r.cfg.MaxToolCalls {
 				rec.Trajectory = append(rec.Trajectory, "tool "+item.call.Name+" not dispatched")
-				results = append(results, ToolResult{ID: item.call.ID, Name: item.call.Name, Response: errorProjection(item.call.Name, r.cfg.Workspace, "tool budget exhausted").response()})
+				results = append(results, ToolResult{ID: item.call.ID, Name: item.call.Name, Response: errorProjection(item.call.Name, r.cfg.Workspace, "tool budget exhausted; call submit_reflection now").response()})
 				continue
 			}
 			proj, platformErr := r.execTool(ctx, item.call)
@@ -510,55 +487,59 @@ func (r *Runner) pass(ctx context.Context, trigger string, snap Snapshot) Health
 			rec.Trajectory = append(rec.Trajectory, fmt.Sprintf("tool %s items=%d rejected_scope=%d error=%t", proj.Tool, len(proj.Items), proj.RejectedScope, proj.Error != ""))
 			results = append(results, ToolResult{ID: item.call.ID, Name: item.call.Name, Response: proj.response()})
 		}
-		if over {
-			rec.AttemptError = "tool budget exhausted"
-			break
-		}
 		turns = append(turns, Turn{Role: "tool", Results: results})
 	}
 	rec.EvidenceOK = evidenceOK
 	if rec.AttemptError == "" {
 		rec.AttemptError = "no submit_reflection call"
 	}
-	copyBudget(&rec, b)
 	return rec
 }
 
-func copyBudget(rec *HealthRecord, b budget) {
-	rec.Requests = b.requests
-	rec.InputTokens = b.input
-	rec.OutputTokens = b.output
-	rec.EstimatedCost = b.cost()
+// acceptSubmit checks a decoded result against the current issues.
+// done means the pass should stop. problem is sent back when it should not.
+func (p *passRun) acceptSubmit(ctx context.Context, sub submission, evidence, services map[string]bool, evidenceOK bool, repairs *int, turn int) (done bool, problem string) {
+	r := p.r
+	rec := p.rec
+	current := r.snapshot()
+	currentFacts := FactsFromIssues("current", current.OpenIssues)
+	if claimsHealthy(sub.HealthSummary, currentFacts) {
+		if *repairs < 1 && turn < r.cfg.MaxTurns-1 {
+			*repairs++
+			rec.Trajectory = append(rec.Trajectory, "submit rejected: false healthy claim")
+			return false, "health_summary contradicts the current issue facts. Do not claim the workspace is healthy or that there are no open issues. Current facts: " + string(mustJSON(currentFacts))
+		}
+		rec.Summary = DeterministicSummary(current.OpenIssues)
+		rec.SummaryAt = r.cfg.Now()
+		rec.SummarySource = "deterministic"
+		rec.Submitted = true
+		rec.EvidenceOK = evidenceOK
+		rec.Trajectory = append(rec.Trajectory, "deterministic summary")
+		return true, ""
+	}
+	rec.Submitted = true
+	rec.Summary = strings.Join(strings.Fields(sub.HealthSummary), " ")
+	rec.SummaryAt = r.cfg.Now()
+	rec.EvidenceOK = evidenceOK
+	rec.Trajectory = append(rec.Trajectory, "submit valid")
+	if current.Fingerprint != p.fingerprint {
+		rec.SnapshotMoved = true
+		rec.Trajectory = append(rec.Trajectory, "snapshot moved; no writes")
+		return true, ""
+	}
+	p.applyMemory(ctx, sub, evidence, services)
+	return true, ""
 }
 
-func (r *Runner) generate(ctx context.Context, system string, turns []Turn, force string, b *budget, estIn, estOut, maxOut int) (Response, error) {
-	resp, err := r.callModel(ctx, system, turns, force, maxOut)
-	r.commitAttempt(b, estIn, resp, err)
-	if err == nil {
-		return resp, nil
+func (r *Runner) generate(ctx context.Context, system string, turns []Turn, force string, rec *HealthRecord) (Response, error) {
+	resp, err := r.callModel(ctx, system, turns, force, rec)
+	if err == nil || ctx.Err() != nil || !transient(err) {
+		return resp, err
 	}
-	if ctx.Err() != nil || !transient(err) {
-		return Response{}, err
-	}
-	if roomErr := b.room(estIn, estOut); roomErr != nil {
-		return Response{}, err
-	}
-	resp, err = r.callModel(ctx, system, turns, force, b.outputLeft())
-	r.commitAttempt(b, estIn, resp, err)
-	return resp, err
+	return r.callModel(ctx, system, turns, force, rec)
 }
 
-func (r *Runner) commitAttempt(b *budget, estIn int, resp Response, err error) {
-	in, out := estIn, 0
-	if err == nil && resp.UsageKnown {
-		in, out = resp.InputTokens, resp.OutputTokens
-	} else if err == nil {
-		out = EstimateTokens(len(resp.Text) + len(mustJSON(resp.Calls)))
-	}
-	b.commit(1, in, out)
-}
-
-func (r *Runner) callModel(ctx context.Context, system string, turns []Turn, force string, maxOut int) (Response, error) {
+func (r *Runner) callModel(ctx context.Context, system string, turns []Turn, force string, rec *HealthRecord) (Response, error) {
 	timeout := r.cfg.CallTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		if left := deadline.Sub(r.cfg.Now()); left < timeout {
@@ -570,50 +551,35 @@ func (r *Runner) callModel(ctx context.Context, system string, turns []Turn, for
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if maxOut < 1 {
-		maxOut = 1
-	}
-	if maxOut > 1<<20 {
-		maxOut = 1 << 20
-	}
-	lease, err := r.reserveUsage(maxOut)
+	lease, err := r.reserveUsage()
 	if err != nil {
 		return Response{}, err
 	}
 	started := time.Now()
 	resp, err := r.deps.Model.Generate(callCtx, Request{
-		Model:           r.cfg.Model,
-		System:          system,
-		Turns:           append([]Turn(nil), turns...),
-		Tools:           toolDecls(),
-		ForceTool:       force,
-		MaxOutputTokens: int32(maxOut),
-		ThinkingBudget:  thinkingBudget(maxOut),
+		Model:     r.cfg.Model,
+		System:    system,
+		Turns:     append([]Turn(nil), turns...),
+		Tools:     toolDecls(),
+		ForceTool: force,
 	})
 	r.settleUsage(lease, resp, err, time.Since(started))
+	if rec != nil {
+		rec.Requests++
+		if resp.UsageKnown {
+			rec.InputTokens += resp.InputTokens
+			rec.OutputTokens += resp.OutputTokens
+			rec.EstimatedCost = EstimateCost(rec.InputTokens, rec.OutputTokens)
+		}
+	}
 	return resp, err
 }
 
-// thinkingBudget leaves room inside maxOutputTokens for the function call.
-// Open-issue passes in Prompts 07 and 09 used 7997 of 8000 output tokens,
-// thinking included, and the function call was malformed. This does not add
-// a dollar stop. The output cap is still the pass budget.
-func thinkingBudget(maxOut int) int32 {
-	if maxOut < 4 {
-		return 0
-	}
-	budget := 1024
-	if budget > maxOut/2 {
-		budget = maxOut / 2
-	}
-	return int32(budget)
-}
-
-func (r *Runner) reserveUsage(maxOut int) (usage.Lease, error) {
+func (r *Runner) reserveUsage() (usage.Lease, error) {
 	if r == nil || r.deps.Usage == nil {
 		return usage.Lease{}, nil
 	}
-	return r.deps.Usage.Begin(r.cfg.Model, usage.ComponentReflection, int64(maxOut))
+	return r.deps.Usage.Begin(r.cfg.Model, usage.ComponentReflection, 0)
 }
 
 func (r *Runner) settleUsage(lease usage.Lease, resp Response, err error, latency time.Duration) {
@@ -636,7 +602,7 @@ func (r *Runner) settleUsage(lease usage.Lease, resp Response, err error, latenc
 func (r *Runner) execTool(ctx context.Context, call ToolCall) (Projection, bool) {
 	ws := r.cfg.Workspace
 	switch call.Name {
-	case toolIssues, toolEvents, toolServices, toolDeps, toolSearch, toolRecall, toolUsage:
+	case toolIssues, toolEvents, toolServices, toolDeps, toolSearch, toolRecall, toolUsage, toolHealth, toolListMemory, toolPredictions, toolRules:
 	default:
 		return errorProjection(call.Name, ws, "unknown tool"), false
 	}
@@ -689,6 +655,18 @@ func (r *Runner) execTool(ctx context.Context, call ToolCall) (Projection, bool)
 			return errorProjection(call.Name, ws, "usage is not configured"), false
 		}
 		return Projection{Tool: toolUsage, Workspace: ws, Note: "local counters, not an invoice and not evidence", Usage: r.deps.Usage.Snapshot()}, false
+	case toolHealth:
+		if r.deps.Health == nil {
+			return errorProjection(call.Name, ws, "health is not configured"), false
+		}
+		status, _, note := r.deps.Health.Health()
+		return Projection{Tool: toolHealth, Workspace: ws, Note: status + ": " + note}, false
+	case toolListMemory:
+		return Projection{Tool: toolListMemory, Workspace: ws, Note: "reflection items are read with search_memory"}, false
+	case toolPredictions:
+		return Projection{Tool: toolPredictions, Workspace: ws, Note: "no predictions are configured"}, false
+	case toolRules:
+		return Projection{Tool: toolRules, Workspace: ws, Note: "temporary rules are off"}, false
 	default:
 		return errorProjection(call.Name, ws, "unknown tool"), false
 	}
@@ -710,15 +688,35 @@ func (r *Runner) contextText(trigger string, snap Snapshot) string {
 	}
 	facts := FactsFromIssues("snapshot", snap.OpenIssues)
 	body, _ := json.Marshal(map[string]any{
-		"workspace":        r.cfg.Workspace,
-		"trigger":          trigger,
-		"open_issue_count": len(snap.OpenIssues),
-		"open_issues":      rows,
-		"facts":            facts,
-		"pressure":         snap.Pressure,
-		"untrusted":        false,
+		"workspace":         r.cfg.Workspace,
+		"trigger":           trigger,
+		"open_issue_count":  len(snap.OpenIssues),
+		"open_issues":       rows,
+		"facts":             facts,
+		"pressure":          snap.Pressure,
+		"issue_actions":     false,
+		"rules_enabled":     false,
+		"max_memory_writes": maxMemoryAdds,
+		"tools_note":        "Use get_issues, get_events, get_services, get_dependencies, get_usage, get_health, recall_memory and search_memory to check details before deciding. get_services includes upstream/downstream edges; get_dependencies walks them. get_usage shows model counters. The facts block is authoritative: if it lists open critical or warning issues, do not claim the workspace is healthy or that there are no open issues.",
 	})
-	return "Review this workspace and decide what the platform should remember.\n" + string(body)
+	return "Review this workspace and decide what the platform should remember.\n\n" + string(body)
+}
+
+func parseTextOutput(text string) (submission, bool) {
+	s := strings.TrimSpace(text)
+	s = strings.TrimPrefix(s, "```json")
+	s = strings.TrimPrefix(s, "```")
+	s = strings.TrimSuffix(s, "```")
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "{") {
+		return submission{}, false
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		return submission{}, false
+	}
+	out, err := decodeSubmission(raw)
+	return out, err == nil
 }
 
 func submissionCall(calls []ToolCall) bool {
@@ -766,7 +764,7 @@ func allowArgs(name string, args map[string]any, ws string) (map[string]any, err
 	case toolSearch, toolRecall:
 		allowed["query"] = true
 		allowed["workspace"] = true
-	case toolUsage:
+	case toolUsage, toolHealth, toolListMemory, toolPredictions, toolRules:
 	}
 	for key := range args {
 		if !allowed[key] {
@@ -902,19 +900,39 @@ func toolDecls() []ToolDecl {
 		{Name: toolSearch, Description: "Search this workspace's memory map. Note text is not included and is not evidence.", Schema: obj(map[string]any{"query": str, "workspace": str, "limit": num}, []string{"query"})},
 		{Name: toolRecall, Description: "Recall this workspace's memory notes. Note text is not included and is not evidence.", Schema: obj(map[string]any{"query": str, "workspace": str, "limit": num}, []string{"query"})},
 		{Name: toolUsage, Description: "Read this process's model usage counters, errors, estimates, and local caps. The result is not evidence and not an invoice.", Schema: obj(map[string]any{}, nil)},
-		{Name: toolSubmit, Description: "Submit the pass. Call exactly once, with no other tool call in that response. health_summary must match the current issue facts.", Schema: obj(map[string]any{
-			"health_summary": str,
-			"memory": map[string]any{"type": "array", "items": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"op":        map[string]any{"type": "string", "enum": []string{"add"}},
-					"kind":      map[string]any{"type": "string", "enum": []string{"pattern", "theory", "question"}},
-					"statement": str,
-					"evidence":  map[string]any{"type": "array", "items": str},
-					"service":   str,
-				},
-				"required": []string{"op", "kind", "statement"},
-			}},
-		}, []string{"health_summary"})},
+		{Name: toolHealth, Description: "Read the latest reflection health record for this process.", Schema: obj(map[string]any{}, nil)},
+		{Name: toolListMemory, Description: "List the current reflection memory items for this workspace. Read-only.", Schema: obj(map[string]any{}, nil)},
+		{Name: toolPredictions, Description: "List predicted problems for this workspace. A prediction alone does not confirm an issue.", Schema: obj(map[string]any{}, nil)},
+		{Name: toolRules, Description: "List active temporary event rules.", Schema: obj(map[string]any{}, nil)},
+		{Name: toolSubmit, Description: "Submit the pass result. Call exactly once at the end. health_summary is required.", Schema: submitSchema()},
+	}
+}
+
+func submitSchema() map[string]any {
+	str := map[string]any{"type": "string"}
+	mem := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"op":        map[string]any{"type": "string", "description": "add, replace, expire, or reject"},
+			"key":       map[string]any{"type": "string", "description": "stable short slug; required for add and replace"},
+			"target":    map[string]any{"type": "string", "description": "key of the existing item to replace, expire, or reject"},
+			"kind":      map[string]any{"type": "string", "description": "fact, pattern, theory, or question"},
+			"statement": str,
+			"evidence":  map[string]any{"type": "string", "description": "short evidence such as issue ids, counts, or a time range"},
+			"reason":    str,
+			"service":   str,
+		},
+	}
+	return map[string]any{
+		"type":     "object",
+		"required": []string{"health_summary"},
+		"properties": map[string]any{
+			"health_summary": map[string]any{"type": "string", "description": "one or two sentences on the workspace's current health"},
+			"memory":         map[string]any{"type": "array", "description": "at most 3 add or replace items; expire or reject only items listed in current memory", "items": mem},
+			"messages":       map[string]any{"type": "array", "description": "optional team messages; usually empty", "items": map[string]any{"type": "object"}},
+			"risks":          map[string]any{"type": "array", "description": "optional risk notes; a prediction alone does not confirm an issue", "items": map[string]any{"type": "object"}},
+			"issue_actions":  map[string]any{"type": "array", "description": "ignored unless issue actions are enabled", "items": map[string]any{"type": "object"}},
+			"rules":          map[string]any{"type": "array", "description": "ignored unless rules are enabled", "items": map[string]any{"type": "object"}},
+		},
 	}
 }

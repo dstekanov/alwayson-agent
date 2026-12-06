@@ -328,74 +328,99 @@ func errorProjection(toolName, ws, message string) Projection {
 	return Projection{Tool: toolName, Untrusted: true, Workspace: ws, Items: []Item{}, Error: message}
 }
 
+// idList accepts the reference evidence string or a list of ids.
+type idList []string
+
+func (l *idList) UnmarshalJSON(raw []byte) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if raw[0] == '"' {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return err
+		}
+		*l = splitIDs(text)
+		return nil
+	}
+	if raw[0] != '[' {
+		return errSchema
+	}
+	var items []any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return err
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return errSchema
+		}
+		text = strings.TrimSpace(text)
+		if text != "" {
+			out = append(out, text)
+		}
+	}
+	*l = out
+	return nil
+}
+
+func splitIDs(text string) []string {
+	fields := strings.FieldsFunc(text, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' '
+	})
+	out := make([]string, 0, len(fields))
+	for _, field := range fields {
+		field = strings.TrimSpace(field)
+		if field != "" {
+			out = append(out, field)
+		}
+	}
+	return out
+}
+
 func decodeSubmission(args map[string]any) (submission, error) {
 	var out submission
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return out, errSchema
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return submission{}, errSchema
 	}
 	return out, nil
 }
 
-func validateSubmission(sub submission, evidence, services map[string]bool) error {
+func validateSubmission(sub *submission) error {
 	summary := strings.Join(strings.Fields(sub.HealthSummary), " ")
 	if summary == "" {
 		return errSummary
 	}
-	if sentences(summary) > 2 || utf8.RuneCountInString(summary) > maxStatementRunes {
-		return errSummary
-	}
+	sub.HealthSummary = limitSentences(summary, 2, maxStatementRunes)
 	if len(sub.Memory) > maxMemoryAdds {
-		return errMemory
-	}
-	for _, op := range sub.Memory {
-		if op.Op != "add" {
-			return errMemory
-		}
-		switch op.Kind {
-		case "pattern", "theory", "question":
-		default:
-			return errMemory
-		}
-		statement := strings.Join(strings.Fields(op.Statement), " ")
-		if statement == "" || utf8.RuneCountInString(statement) > maxStatementRunes {
-			return errMemory
-		}
-		if len(op.Evidence) == 0 {
-			return errEvidence
-		}
-		seen := map[string]bool{}
-		for _, id := range op.Evidence {
-			id = strings.TrimSpace(id)
-			if id == "" || seen[id] || !evidence[id] {
-				return errEvidence
-			}
-			seen[id] = true
-		}
-		if op.Service != "" && !services[op.Service] {
-			return errEvidence
-		}
+		sub.Memory = sub.Memory[:maxMemoryAdds]
 	}
 	return nil
 }
 
-func sentences(s string) int {
-	n := 0
+func limitSentences(s string, n, max int) string {
+	count := 0
 	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '.', '!', '?':
+		c := s[i]
+		if c == '.' || c == '!' || c == '?' {
 			if i+1 == len(s) || s[i+1] == ' ' {
-				n++
+				count++
+				if count == n && i+1 < len(s) {
+					s = s[:i+1]
+					break
+				}
 			}
 		}
 	}
-	if n == 0 && s != "" {
-		return 1
+	if utf8.RuneCountInString(s) > max {
+		runes := []rune(s)
+		s = strings.TrimSpace(string(runes[:max])) + "…"
 	}
-	return n
+	return s
 }

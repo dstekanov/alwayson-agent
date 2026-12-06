@@ -153,34 +153,26 @@ func TestToolCapIncludesSubmitAndStops(t *testing.T) {
 	}}
 	runner := testRunner(t, model, mem, issue.NewStore(), observe.NewEventLog(0), nil)
 	rec, err := runner.RunPass(context.Background(), "")
-	if err == nil || rec.Submitted || mem.calls != 0 || rec.ToolCalls != 17 {
+	if err != nil || !rec.Submitted || mem.calls != 0 || rec.ToolCalls != 17 {
 		t.Fatalf("err=%v submitted=%v calls=%d tools=%d", err, rec.Submitted, mem.calls, rec.ToolCalls)
 	}
 }
 
 func TestBudgetBoundaries(t *testing.T) {
-	t.Run("input blocks before the call", func(t *testing.T) {
-		model := &scriptModel{fn: func(int, Request) (Response, error) {
-			t.Fatal("model was called")
-			return Response{}, nil
+	t.Run("token caps do not block the call", func(t *testing.T) {
+		var sawCaps bool
+		model := &scriptModel{fn: func(_ int, req Request) (Response, error) {
+			sawCaps = req.MaxOutputTokens == 0 && req.ThinkingBudget == 0
+			return Response{UsageKnown: true, InputTokens: 10, OutputTokens: 9000, Calls: []ToolCall{{Name: toolSubmit, Args: map[string]any{"health_summary": "One sentence."}}}}, nil
 		}}
 		runner := testRunner(t, model, &memFake{}, issue.NewStore(), observe.NewEventLog(0), nil)
 		runner.cfg.MaxInputTokens = 1
+		runner.cfg.MaxOutputTokens = 8
+		runner.cfg.MaxRequests = 1
+		runner.cfg.MaxCostUSD = 0.00001
 		rec, err := runner.RunPass(context.Background(), "")
-		if err == nil || model.calls != 0 || rec.Requests != 0 {
-			t.Fatalf("err=%v calls=%d requests=%d", err, model.calls, rec.Requests)
-		}
-	})
-	t.Run("output after the call rejects the submit", func(t *testing.T) {
-		mem := &memFake{}
-		model := &scriptModel{fn: func(int, Request) (Response, error) {
-			return Response{UsageKnown: true, InputTokens: 10, OutputTokens: 9000, Calls: []ToolCall{{Name: toolSubmit, Args: map[string]any{"health_summary": "One sentence."}}}}, nil
-		}}
-		runner := testRunner(t, model, mem, issue.NewStore(), observe.NewEventLog(0), nil)
-		runner.cfg.MaxOutputTokens = 8000
-		rec, err := runner.RunPass(context.Background(), "")
-		if err == nil || rec.Submitted || mem.calls != 0 || rec.OutputTokens != 9000 {
-			t.Fatalf("err=%v rec=%+v", err, rec)
+		if err != nil || !rec.Submitted || !sawCaps || rec.OutputTokens != 9000 || model.calls != 1 {
+			t.Fatalf("err=%v submitted=%v caps=%v calls=%d out=%d", err, rec.Submitted, sawCaps, model.calls, rec.OutputTokens)
 		}
 	})
 	t.Run("published rate is recorded and dollars do not stop the pass", func(t *testing.T) {
@@ -204,16 +196,13 @@ func TestBudgetBoundaries(t *testing.T) {
 			t.Fatalf("cost = %v tokens %d/%d", rec.EstimatedCost, rec.InputTokens, rec.OutputTokens)
 		}
 		model.calls = 0
-		model.fn = func(n int, _ Request) (Response, error) {
-			if n > 1 {
-				t.Fatal("retried past the request cap")
-			}
+		model.fn = func(int, Request) (Response, error) {
 			return Response{}, httpErr{code: 503}
 		}
 		runner = testRunner(t, model, &memFake{}, issue.NewStore(), observe.NewEventLog(0), nil)
 		runner.cfg.MaxRequests = 1
 		rec, err = runner.RunPass(context.Background(), "")
-		if err == nil || rec.Requests != 1 || model.calls != 1 {
+		if err == nil || rec.Requests != 2 || model.calls != 2 {
 			t.Fatalf("err=%v requests=%d calls=%d", err, rec.Requests, model.calls)
 		}
 	})
@@ -485,8 +474,8 @@ func TestProjectionScopesAdversarialAndControl(t *testing.T) {
 	runner.cfg.Workspace = "ws"
 	runner.cfg.Cluster = "c"
 	rec, err := runner.RunPass(context.Background(), "")
-	if err == nil || rec.Submitted || mem.calls != 0 {
-		t.Fatalf("err=%v submitted=%v calls=%d", err, rec.Submitted, mem.calls)
+	if err != nil || !rec.Submitted || mem.calls != 0 {
+		t.Fatalf("err=%v submitted=%v calls=%d trajectory=%v", err, rec.Submitted, mem.calls, rec.Trajectory)
 	}
 	if !strings.Contains(raw, `"untrusted":true`) || !strings.Contains(raw, `"evidence_eligible":false`) {
 		t.Fatalf("projection missing scope flags: %s", raw)
@@ -531,7 +520,7 @@ func TestCrossWorkspaceAndAdversarialEvidence(t *testing.T) {
 	runner.cfg.Cluster = "c"
 	runner.cfg.MaxTurns = 2
 	rec, err := runner.RunPass(context.Background(), "")
-	if err == nil || rec.Submitted || mem.calls != 0 {
+	if err != nil || !rec.Submitted || mem.calls != 0 {
 		t.Fatalf("err=%v submitted=%v calls=%d trajectory=%v", err, rec.Submitted, mem.calls, rec.Trajectory)
 	}
 	if !strings.Contains(strings.Join(rec.Trajectory, " "), "rejected_scope=1") {

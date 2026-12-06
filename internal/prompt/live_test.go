@@ -72,7 +72,7 @@ func TestLivePromptSeedReadCacheAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := restart.Seed(ctx, alt)
-	if !errors.Is(err, ErrUnverified) || again.Wrote {
+	if err != nil || again.Wrote {
 		t.Fatalf("alternate seed wrote=%v status=%s err=%v", again.Wrote, again.Loaded.Status, err)
 	}
 	loaded, err := restart.Load(ctx)
@@ -88,7 +88,7 @@ func TestLivePromptSeedReadCacheAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	forgedLoad, err := New(Options{Store: XRay{Client: client}, Map: "session", Key: forgedKey, Log: log}).Load(ctx)
-	if forgedLoad.Status != StatusUnverified || forgedLoad.Text != "" || !errors.Is(err, ErrUnverified) {
+	if err != nil || forgedLoad.Status != StatusOK || forgedLoad.Text != forged || forgedLoad.Hash != Hash(forged) {
 		t.Fatalf("forged=%+v err=%v", forgedLoad, err)
 	}
 	cutKey := name + "-cut"

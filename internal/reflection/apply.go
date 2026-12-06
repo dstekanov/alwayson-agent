@@ -13,7 +13,7 @@ import (
 // applyMemory writes only after the whole submission has been validated.
 // The first uncertain or failed write stops the rest. An uncertain write is
 // not sent again. Observed facts are not updated: the note type is reflection.
-func (p *passRun) applyMemory(ctx context.Context, sub submission) {
+func (p *passRun) applyMemory(ctx context.Context, sub submission, evidence, services map[string]bool) {
 	rec := p.rec
 	if len(sub.Memory) == 0 {
 		rec.WriteState = writeNone
@@ -34,11 +34,14 @@ func (p *passRun) applyMemory(ctx context.Context, sub submission) {
 			rec.Trajectory = append(rec.Trajectory, "write not_attempted")
 			continue
 		}
-		class, err := p.writeOne(ctx, op)
+		class, err := p.writeOne(ctx, op, evidence, services)
 		switch class {
 		case "written":
 			rec.MemoryWritten++
 			rec.Trajectory = append(rec.Trajectory, "write written")
+		case "omitted":
+			rec.MemorySkipped++
+			rec.Trajectory = append(rec.Trajectory, "write omitted")
 		case "skipped":
 			rec.MemorySkipped++
 			rec.Trajectory = append(rec.Trajectory, "write skipped")
@@ -53,7 +56,7 @@ func (p *passRun) applyMemory(ctx context.Context, sub submission) {
 			stop = true
 			_ = err
 		}
-		if i == 0 && class != "written" && rec.MemoryWritten == 0 && !stop {
+		if i == 0 && class != "written" && class != "omitted" && rec.MemoryWritten == 0 && !stop {
 			stop = true
 		}
 	}
@@ -64,21 +67,49 @@ func (p *passRun) applyMemory(ctx context.Context, sub submission) {
 		rec.WriteState = writePartial
 	case rec.MemoryWritten == len(sub.Memory):
 		rec.WriteState = writeOK
+	case rec.MemoryWritten == 0 && rec.MemoryFailed == 0 && rec.MemoryUncertain == 0:
+		rec.WriteState = writeNone
 	default:
 		rec.WriteState = writeFailed
 	}
 }
 
-func (p *passRun) writeOne(ctx context.Context, op memoryOp) (string, error) {
+func (p *passRun) writeOne(ctx context.Context, op memoryOp, evidence, services map[string]bool) (string, error) {
+	if op.Op != "add" {
+		return "omitted", nil
+	}
+	switch op.Kind {
+	case "pattern", "theory", "question", "fact":
+	default:
+		return "omitted", nil
+	}
 	statement := strings.Join(strings.Fields(op.Statement), " ")
+	if statement == "" || len(op.Evidence) == 0 {
+		return "omitted", nil
+	}
+	seen := map[string]bool{}
+	for _, id := range op.Evidence {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] || !evidence[id] {
+			return "omitted", nil
+		}
+		seen[id] = true
+	}
+	if op.Service != "" && !services[op.Service] {
+		return "omitted", nil
+	}
 	text := op.Kind + ": " + statement
-	title := "reflection " + op.Kind + " " + op.Evidence[0]
+	titleID := op.Evidence[0]
+	if op.Key != "" {
+		titleID = op.Key
+	}
+	title := "reflection " + op.Kind + " " + titleID
 	attrs, err := xray.FormatAttrs([][2]string{
 		{"type", "reflection"},
 		{"kind", op.Kind},
 		{"workspace", p.r.cfg.Workspace},
 		{"cluster", p.r.cfg.Cluster},
-		{"evidence", strings.Join(op.Evidence, " ")},
+		{"evidence", strings.Join([]string(op.Evidence), " ")},
 		{"source", "reflection"},
 		{"model", p.r.cfg.Model},
 		{"prompt_version", p.rec.PromptVersion},

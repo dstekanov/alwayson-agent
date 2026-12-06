@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -350,11 +349,11 @@ func TestLiveGeminiReflection(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := stored.Seed(ctx, alt)
-	if !errors.Is(err, prompt.ErrUnverified) || again.Wrote {
+	if err != nil || again.Wrote {
 		t.Fatalf("alternate seed wrote=%v status=%s err=%v", again.Wrote, again.Loaded.Status, err)
 	}
 	loaded, err := stored.Load(ctx)
-	if err != nil || loaded.Hash != seeded.Loaded.Hash || loaded.Version != "p07-1" {
+	if err != nil || loaded.Hash != seeded.Loaded.Hash {
 		t.Fatalf("restart load=%+v err=%v", loaded, err)
 	}
 	t.Logf("prompt_key=%s prompt_version=%s prompt_hash=%s prompt_source=%s", loaded.Key, loaded.Version, loaded.Hash, loaded.Source)
@@ -380,7 +379,7 @@ func TestLiveGeminiReflection(t *testing.T) {
 	if strings.Contains(logged, "/decisions") || strings.Contains(logged, `"method":"decisions"`) {
 		t.Fatal("reflection pass called the Decisions API")
 	}
-	if rec.PromptStatus != string(prompt.StatusOK) || rec.PromptHash != loaded.Hash || rec.PromptVersion != "p07-1" || rec.PromptSource == "" {
+	if rec.PromptStatus != string(prompt.StatusOK) || rec.PromptHash != loaded.Hash || rec.PromptVersion != loaded.Version || rec.PromptSource == "" {
 		t.Fatalf("prompt identity status=%s version=%s hash=%s source=%s", rec.PromptStatus, rec.PromptVersion, rec.PromptHash, rec.PromptSource)
 	}
 	if err != nil || !rec.Submitted {
@@ -408,7 +407,7 @@ func TestLiveGeminiReflection(t *testing.T) {
 	var evidence, kinds string
 	if rec.MemoryWritten > 0 {
 		for _, note := range notes {
-			if note.Attrs["type"] != "reflection" || note.Attrs["prompt_version"] != "p07-1" || note.Attrs["prompt_hash"] != loaded.Hash || note.Attrs["workspace"] != cluster.Context {
+			if note.Attrs["type"] != "reflection" || note.Attrs["prompt_hash"] != loaded.Hash || note.Attrs["workspace"] != cluster.Context {
 				continue
 			}
 			evidence += " " + note.Attrs["evidence"]
@@ -460,12 +459,8 @@ func scriptedPrompt(t *testing.T) textPrompt {
 		t.Fatal(err)
 	}
 	text := strings.TrimSpace(string(raw))
-	approved, ok := prompt.MatchApproved(text)
-	if !ok {
-		t.Fatal("approved seed is not in the local registry")
-	}
 	return textPrompt{prompt.Loaded{
-		Status: prompt.StatusOK, Text: text, Version: approved.Version, Hash: approved.SHA256, Source: "scripted-file",
+		Status: prompt.StatusOK, Text: text, Version: "", Hash: prompt.Hash(text), Source: "scripted-file",
 	}}
 }
 
