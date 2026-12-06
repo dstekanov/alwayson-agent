@@ -211,6 +211,7 @@ type graphNode struct {
 	Team       string   `json:"team,omitempty"`
 	Domain     string   `json:"domain,omitempty"`
 	Tier       *int     `json:"tier,omitempty"`
+	Blast      *float64 `json:"blast_radius,omitempty"`
 	Severity   string   `json:"severity,omitempty"`
 	Kind       string   `json:"kind"`
 	OpenIssues int      `json:"open_issues"`
@@ -281,6 +282,10 @@ func (o Options) graph(w http.ResponseWriter, r *http.Request) {
 		if node.TierKnown {
 			tier := node.Tier
 			item.Tier = &tier
+		}
+		if node.BlastKnown {
+			blast := node.Blast
+			item.Blast = &blast
 		}
 		item.Kind = dotKind(item.Severity, item.EventCount)
 		if item.Severity == "" {

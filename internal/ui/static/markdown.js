@@ -19,6 +19,7 @@ export function markdownTree(src) {
   while (i < lines.length) {
     const line = lines[i]
     if (line.startsWith('```')) {
+      const lang = line.slice(3).trim()
       const buf = []
       i += 1
       while (i < lines.length && !lines[i].startsWith('```')) {
@@ -28,10 +29,18 @@ export function markdownTree(src) {
       if (i < lines.length) i += 1
       const code = buf.join('\n')
       blocks.push({
-        tag: 'pre',
+        tag: 'div',
+        attrs: { class: 'md-code' },
         children: [
-          { tag: 'code', children: [{ tag: '#text', text: code }] },
-          { tag: 'button', attrs: { type: 'button', class: 'copy' }, text: 'Copy', code },
+          {
+            tag: 'div',
+            attrs: { class: 'md-code-bar' },
+            children: [
+              { tag: 'span', attrs: { class: 'md-code-lang' }, text: lang || 'code' },
+              { tag: 'button', attrs: { type: 'button', class: 'copy' }, text: 'Copy', code },
+            ],
+          },
+          { tag: 'pre', children: [{ tag: 'code', children: [{ tag: '#text', text: code }] }] },
         ],
       })
       continue
@@ -40,6 +49,20 @@ export function markdownTree(src) {
     if (heading) {
       blocks.push({ tag: 'h' + heading[1].length, children: inline(heading[2]) })
       i += 1
+      continue
+    }
+    if (/^\s*([-*_])\s*\1\s*\1[\s-*_]*$/.test(line)) {
+      blocks.push({ tag: 'hr' })
+      i += 1
+      continue
+    }
+    if (/^>\s?/.test(line)) {
+      const quoted = []
+      while (i < lines.length && (/^>\s?/.test(lines[i]) || (lines[i].trim() === '' && i + 1 < lines.length && /^>\s?/.test(lines[i + 1])))) {
+        quoted.push(lines[i].replace(/^>\s?/, ''))
+        i += 1
+      }
+      blocks.push({ tag: 'blockquote', children: markdownTree(quoted.join('\n')) })
       continue
     }
     if (isTable(lines, i)) {
@@ -81,7 +104,7 @@ export function markdownTree(src) {
 
 function blockStart(lines, i) {
   const line = lines[i]
-  return line.startsWith('```') || /^(#{1,3}) /.test(line) || /^[-*] /.test(line) || /^\d+\. /.test(line) || isTable(lines, i)
+  return line.startsWith('```') || /^(#{1,3}) /.test(line) || /^\s*([-*_])\s*\1\s*\1[\s-*_]*$/.test(line) || /^>\s?/.test(line) || /^[-*] /.test(line) || /^\d+\. /.test(line) || isTable(lines, i)
 }
 
 function isTable(lines, i) {

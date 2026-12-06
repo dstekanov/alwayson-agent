@@ -81,6 +81,7 @@ export function renderDetail(node) {
     ['namespace', node.namespace],
     ['team', node.team],
     ['domain', node.domain],
+    ['blast', node.blast_radius != null ? String(node.blast_radius) : ''],
     ['status', node.kind || node.severity],
     ['open issues', String(node.open_issues || 0)],
     ['events', String(node.event_count || 0)],

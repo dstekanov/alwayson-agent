@@ -1510,5 +1510,44 @@ The pages are files on disk under `internal/ui/static`, and `GET /` is handled b
 - Relative event windows (`1h`, `24h`) are converted to RFC3339 in the browser because `get_events` only accepts RFC3339 `since`.
 - There is no commit and no push.
 
+## UI graph search, treemap, hover, blast, markdown
+
+Date: 2026-12-06
+
+### Decision
+
+The console chrome stays. This slice matches the remaining graph and markdown interaction from `62aaf8a` without replacing learn's renderer or loosening CSP.
+
+`matchScore` ranks exact, substring, then in-order characters over id/name/qn/namespace/team/domain. `filterGraph` still dims locally. Treemap is slice-and-dice by namespace/domain; `treemapLayout` still returns leaves. Hover text is an SVG group positioned with `transform`/`x`/`y`; edges and nodes get a `hot` class without redrawing on pointerenter. `/api/graph` copies catalog `Blast` onto `blast_radius` when it is known. Markdown now emits `blockquote`, `hr`, and a `.md-code` bar with language + Copy. Identity of a graph node stays the catalog QN.
+
+PID 76565 was not restarted.
+
+### Observed result
+
+```text
+go test -count=1 ./internal/ui
+go vet ./internal/ui
+node --test internal/ui/static/markdown.test.mjs internal/ui/static/graph.test.mjs internal/ui/static/health.test.mjs
+node --check internal/ui/static/*.js
+make build
+```
+
+`go test` exited 0 (`ok github.com/dstekanov/alwayson-learn/internal/ui 0.752s`), including web-0 `blast_radius` 0.4 and payments 0.1. Node reported 14 passing tests (was 11). `make build` wrote `bin/alwayson`. Graph search matches `paymnts` → payments without fetch. Hover uses an SVG tip group, not `.graph-hover` or `style.left`. CSP stays `default-src 'self'`.
+
+### Experiment
+
+After a restart of the process that owns `127.0.0.1:18114`, open `#graph` and type `paymnts`. Payments should stay bright; web-0 should dim. Hover web-0: the SVG tip should include `blast 0.4` next to the node, not a line at the bottom. Switch to Treemap: two namespace groups. In chat, a reply with `> quote`, `---`, and a fenced block should render as blockquote, hr, and a code bar.
+
+### Knowledge check
+
+CSP is `default-src 'self'`, which also blocks inline `style` attributes. Why can the hover tip move with SVG `transform`/`x`/`y` when `tip.style.left = …` would be rejected?
+
+### Limitations
+
+- PID 76565 still serves the previous embedded UI.
+- Hover follows the node, not the pointer, because pointer-relative CSS `left`/`top` needs inline style.
+- Graph node `id` remains the catalog identity, not the service name.
+- Usage bars, heuristic lookup, and reflection issue-actions are still out of scope.
+
 
 

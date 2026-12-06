@@ -5,10 +5,32 @@ export function normalize(value) {
   return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '')
 }
 
+export function matchScore(node, query) {
+  const raw = String(query || '').trim().toLowerCase()
+  if (!raw) return 1
+  const folded = normalize(raw)
+  const fields = [node.id, node.name, node.qn, node.namespace, node.team, node.domain].filter(Boolean).map((s) => String(s))
+  let best = 0
+  for (const field of fields) {
+    const lower = field.toLowerCase()
+    const compact = normalize(field)
+    if (lower === raw || compact === folded) best = Math.max(best, 3)
+    else if (lower.includes(raw) || compact.includes(folded)) best = Math.max(best, 2)
+    else if (fuzzyHas(lower, raw) || fuzzyHas(compact, folded)) best = Math.max(best, 1)
+  }
+  return best
+}
+
+function fuzzyHas(hay, needle) {
+  let j = 0
+  for (let i = 0; i < hay.length && j < needle.length; i++) {
+    if (hay[i] === needle[j]) j += 1
+  }
+  return j === needle.length
+}
+
 export function matches(node, query) {
-  const q = normalize(query)
-  if (!q) return true
-  return [node.name, node.namespace, node.team, node.domain, node.qn, node.id].some((field) => normalize(field).includes(q))
+  return matchScore(node, query) > 0
 }
 
 export function filterGraph(nodes, edges, query, hop) {
@@ -68,27 +90,60 @@ export function circleLayout(nodes, cx, cy, radius) {
   })
 }
 
-export function treemapLayout(nodes, width, height) {
+function layoutTree(nodes, width, height) {
   const groups = new Map()
   for (const node of nodes) {
     const key = node.namespace || node.domain || 'catalog'
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(node)
   }
-  const names = [...groups.keys()].sort()
-  const rowH = height / Math.max(names.length, 1)
-  const boxes = []
-  names.forEach((name, row) => {
-    const items = groups.get(name)
-    const weight = items.reduce((sum, node) => sum + Math.max(node.event_count || 0, 1), 0)
-    let x = 0
-    for (const node of items) {
-      const w = width * (Math.max(node.event_count || 0, 1) / weight)
-      boxes.push({ id: node.id, x, y: row * rowH, w, h: rowH, group: name })
-      x += w
+  const items = [...groups.entries()].map(([name, kids]) => ({
+    name,
+    size: kids.reduce((sum, node) => sum + Math.max(node.event_count || 0, 1), 0),
+    children: kids.map((node) => ({ ...node, size: Math.max(node.event_count || 0, 1) })),
+  })).sort((a, b) => b.size - a.size || a.name.localeCompare(b.name))
+  const pad = Math.min(16, width / 20, height / 20)
+  return sliceDice(items, pad, pad, Math.max(width - pad * 2, 1), Math.max(height - pad * 2, 1), false)
+}
+
+function sliceDice(items, x, y, w, h, vertical) {
+  const groups = []
+  const leaves = []
+  const total = items.reduce((sum, item) => sum + item.size, 0) || 1
+  let offset = 0
+  for (const item of items) {
+    const frac = item.size / total
+    let bx = x
+    let by = y
+    let bw = w
+    let bh = h
+    if (vertical) {
+      bh = frac * h
+      by = y + offset
+      offset += bh
+    } else {
+      bw = frac * w
+      bx = x + offset
+      offset += bw
     }
-  })
-  return boxes
+    if (item.children) {
+      groups.push({ name: item.name, x: bx, y: by, w: bw, h: bh })
+      const head = Math.min(20, Math.max(0, bh))
+      const inner = sliceDice(item.children, bx, by + head, bw, Math.max(0, bh - head), !vertical)
+      for (const leaf of inner.leaves) leaves.push({ ...leaf, group: item.name })
+    } else {
+      leaves.push({ id: item.id, x: bx, y: by, w: bw, h: bh, group: item.group || '' })
+    }
+  }
+  return { groups, leaves }
+}
+
+export function treemapLayout(nodes, width, height) {
+  return layoutTree(nodes, width, height).leaves
+}
+
+export function treemapGroups(nodes, width, height) {
+  return layoutTree(nodes, width, height).groups
 }
 
 function kindOf(node) {
@@ -97,9 +152,17 @@ function kindOf(node) {
   return 'noise'
 }
 
+function radiusOf(node) {
+  const k = kindOf(node)
+  const base = k === 'issue' ? 10 : k === 'signal' ? 8 : 5
+  const tier = node.tier
+  return base + ((tier === 0 || tier === 1) ? 2 : 0)
+}
+
 function tipText(node) {
   const bits = [node.name || node.id]
   if (node.tier != null) bits.push('tier ' + node.tier)
+  if (node.blast_radius != null) bits.push('blast ' + node.blast_radius)
   if (node.open_issues) bits.push(node.open_issues + ' open issue(s)')
   if (node.event_count) bits.push(node.event_count + ' event(s)')
   if (node.severity) bits.push(node.severity)
@@ -137,8 +200,10 @@ export function mountGraph(root, opts = {}) {
   const toolbar = el('div', { class: 'graph-toolbar' }, title, el('div', { class: 'graph-actions' }, search, hopBtn, refreshBtn, seg))
   const board = svg('svg', { viewBox: '0 0 1000 1000', preserveAspectRatio: 'xMidYMid meet', role: 'img', 'aria-label': 'Service graph' })
   const empty = el('p', { class: 'graph-empty hidden' })
-  const hoverLine = el('div', { class: 'graph-hover hidden' })
-  const stage = el('div', { class: 'graph-stage' }, board, empty, hoverLine)
+  const stage = el('div', { class: 'graph-stage' }, board, empty)
+  const tipBg = svg('rect', { class: 'graph-svg-tip-bg', x: '0', y: '-14', height: '20', rx: '4' })
+  const tipLabel = svg('text', { class: 'graph-svg-tip', x: '6', y: '0' })
+  const tipGroup = svg('g', { class: 'graph-svg-tip-g', visibility: 'hidden', 'pointer-events': 'none' }, tipBg, tipLabel)
 
   const kindsOn = { issue: true, signal: true, noise: true }
   const legendBtns = {}
@@ -249,11 +314,40 @@ export function mountGraph(root, opts = {}) {
   }
 
   function openFirst() {
-    const first = visibleNodes().find((node) => !node.dim)
+    const ranked = visibleNodes().filter((node) => !node.dim).sort((a, b) => matchScore(b, query) - matchScore(a, query) || String(a.name || a.id).localeCompare(String(b.name || b.id)))
+    const first = ranked[0]
     if (!first) return
     selected = first.id
     draw()
     onService?.(first.name || first.id)
+  }
+
+  function hideTip() {
+    hover = ''
+    tipGroup.setAttribute('visibility', 'hidden')
+    board.querySelectorAll('path.edge').forEach((path) => path.classList.remove('hot'))
+    board.querySelectorAll('g.node, g.tm-leaf').forEach((g) => g.classList.remove('hot'))
+  }
+
+  function showTip(node, at) {
+    hover = node.id
+    tipLabel.textContent = tipText(node)
+    const width = Math.min(460, Math.max(48, 12 + tipLabel.textContent.length * 6.2))
+    tipBg.setAttribute('width', String(width))
+    let x = (at && at.x != null) ? at.x + 14 : 20
+    let y = (at && at.y != null) ? at.y - 16 : 24
+    if (x + width > 980) x = 980 - width
+    if (x < 12) x = 12
+    if (y < 18) y = 18
+    tipGroup.setAttribute('transform', 'translate(' + x + ',' + y + ')')
+    tipGroup.setAttribute('visibility', 'visible')
+    const mark = '\x00' + node.id + '\x00'
+    board.querySelectorAll('path.edge').forEach((path) => {
+      path.classList.toggle('hot', (path.getAttribute('data-ends') || '').includes(mark))
+    })
+    board.querySelectorAll('g.node, g.tm-leaf').forEach((g) => {
+      g.classList.toggle('hot', g.getAttribute('data-id') === node.id)
+    })
   }
 
   function draw() {
@@ -280,60 +374,73 @@ export function mountGraph(root, opts = {}) {
       const src = byId.get(edge.source)
       const dst = byId.get(edge.target)
       const dim = Boolean(src && src.dim && dst && dst.dim)
-      const hot = hover && (edge.source === hover || edge.target === hover) && !dim
-      board.append(svg('path', { d: curve(a.x, a.y, b.x, b.y), class: 'edge' + (hot ? ' hot' : '') + (dim ? ' dim' : '') }))
+      board.append(svg('path', {
+        d: curve(a.x, a.y, b.x, b.y),
+        class: 'edge' + (dim ? ' dim' : ''),
+        'data-ends': '\x00' + edge.source + '\x00' + edge.target + '\x00',
+      }))
     }
     for (const node of nodes) {
       const at = pos.get(node.id)
       const k = node.kind || 'noise'
+      const r = radiusOf(node)
       const g = svg('g', {
-        class: 'node ' + k + (node.dim ? ' dim' : '') + (node.id === selected ? ' selected' : '') + (node.id === hover ? ' hot' : ''),
+        class: 'node ' + k + (node.dim ? ' dim' : '') + (node.id === selected ? ' selected' : ''),
         transform: 'translate(' + at.x + ',' + at.y + ')',
+        'data-id': node.id,
       })
-      const dot = svg('circle', { r: k === 'issue' ? '10' : k === 'signal' ? '8' : '5', class: 'node ' + k, fill: k === 'issue' ? '#ef4444' : k === 'signal' ? '#f59e0b' : '#6b7280' })
-      const label = svg('text', { class: 'node-label', x: '12', y: '4' })
+      const fill = k === 'issue' ? '#ef4444' : k === 'signal' ? '#f59e0b' : '#6b7280'
+      const dot = svg('circle', { r: String(r), class: 'node ' + k, fill })
+      const label = svg('text', { class: 'node-label', x: String(r + 6), y: '4' })
       label.textContent = node.name || ''
       g.append(dot, label)
-      g.addEventListener('pointerenter', () => {
-        hover = node.id
-        hoverLine.textContent = tipText(node)
-        hoverLine.classList.remove('hidden')
-      })
-      g.addEventListener('pointerleave', () => {
-        hover = ''
-        hoverLine.classList.add('hidden')
-      })
+      g.addEventListener('pointerenter', () => showTip(node, at))
+      g.addEventListener('pointerleave', hideTip)
       g.addEventListener('click', () => {
         selected = node.id
         draw()
         onService?.(node.name || node.id)
       })
       board.append(g)
+    }
+    board.append(tipGroup)
+    if (hover) {
+      const still = nodes.find((node) => node.id === hover)
+      if (still) showTip(still, pos.get(still.id))
+      else hideTip()
     }
   }
 
   function drawTreemap(nodes) {
-    for (const box of treemapLayout(nodes, 1000, 1000)) {
+    const laid = layoutTree(nodes, 1000, 1000)
+    for (const group of laid.groups) {
+      board.append(svg('rect', { class: 'tm-group', x: group.x, y: group.y, width: Math.max(group.w, 1), height: Math.max(group.h, 1), rx: 10 }))
+      if (group.h > 22 && group.w > 40) {
+        const label = svg('text', { class: 'tm-group-label', x: group.x + 8, y: group.y + 16 })
+        label.textContent = group.name
+        board.append(label)
+      }
+    }
+    for (const box of laid.leaves) {
       const node = nodes.find((item) => item.id === box.id)
       const k = (node && node.kind) || 'noise'
-      const g = svg('g', { class: 'tm-leaf ' + k + (node && node.dim ? ' dim' : '') + (node && node.id === selected ? ' selected' : '') })
+      const g = svg('g', { class: 'tm-leaf ' + k + (node && node.dim ? ' dim' : '') + (node && node.id === selected ? ' selected' : ''), 'data-id': node ? node.id : '' })
+      const fill = k === 'issue' ? '#ef4444' : k === 'signal' ? '#f59e0b' : '#6b7280'
       const rect = svg('rect', {
         x: box.x + 2, y: box.y + 2, width: Math.max(box.w - 4, 1), height: Math.max(box.h - 4, 1), rx: 6,
-        class: 'tile ' + k, fill: k === 'issue' ? '#ef4444' : k === 'signal' ? '#f59e0b' : '#6b7280',
+        class: 'tile ' + k, fill,
       })
-      const label = svg('text', { class: 'tm-label', x: box.x + 8, y: box.y + 20 })
-      label.textContent = node ? node.name : ''
-      g.append(rect, label)
+      g.append(rect)
+      if (node && box.w > 36 && box.h > 18) {
+        const label = svg('text', { class: 'tm-label', x: box.x + 8, y: box.y + 20 })
+        label.textContent = node.name || ''
+        g.append(label)
+      }
       g.addEventListener('pointerenter', () => {
         if (!node) return
-        hover = node.id
-        hoverLine.textContent = tipText(node)
-        hoverLine.classList.remove('hidden')
+        showTip(node, { x: box.x + box.w / 2, y: box.y + 12 })
       })
-      g.addEventListener('pointerleave', () => {
-        hover = ''
-        hoverLine.classList.add('hidden')
-      })
+      g.addEventListener('pointerleave', hideTip)
       g.addEventListener('click', () => {
         if (!node) return
         selected = node.id
@@ -342,6 +449,7 @@ export function mountGraph(root, opts = {}) {
       })
       board.append(g)
     }
+    board.append(tipGroup)
   }
 
   async function load(force) {

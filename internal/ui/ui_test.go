@@ -66,9 +66,15 @@ func TestZeroEventGraphStillRendersCatalog(t *testing.T) {
 			if len(node.Downstream) != 1 || node.Downstream[0] != "payments" {
 				t.Fatalf("web-0 = %+v", node)
 			}
+			if node.Blast == nil || *node.Blast != 0.4 {
+				t.Fatalf("web-0 blast = %+v", node.Blast)
+			}
 		}
 		if node.Name == "payments" {
 			to = node.ID
+			if node.Blast == nil || *node.Blast != 0.1 {
+				t.Fatalf("payments blast = %+v", node.Blast)
+			}
 		}
 	}
 	if len(body.Edges) != 1 || body.Edges[0].Source != from || body.Edges[0].Target != to {

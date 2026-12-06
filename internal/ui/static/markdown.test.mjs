@@ -16,6 +16,16 @@ test('renders headings lists tables code and links', () => {
   assert.ok(flat.includes('text:payments'))
 })
 
+test('blockquote, hr and fenced code bar', () => {
+  const flat = tags('> keep the starting severity\n\n---\n\n```go\nfmt.Println(1)\n```')
+  assert.ok(flat.includes('blockquote'))
+  assert.ok(flat.includes('hr'))
+  assert.ok(flat.includes('pre'))
+  assert.ok(flat.includes('text:go'))
+  assert.ok(flat.includes('text:Copy'))
+  assert.ok(flat.includes('text:keep the starting severity'))
+})
+
 test('issue and service chips stay buttons', () => {
   const flat = tags('Issue iss-12 is on `web-0`.')
   assert.ok(flat.includes('text:iss-12'))
