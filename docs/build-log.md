@@ -718,3 +718,365 @@ The Warning was deduplicated, resolved to catalog service `web-0`, remembered, a
 
 Stop. Prompt 07 needs its own approval.
 
+## Prompt 07 — Reflection loop
+
+Date: 2026-12-05
+
+### Checkpoint
+
+Prompt 06 and 06B were uncommitted. Before any reflection edit, one local commit recorded that tree. It was not pushed.
+
+| Item | Recorded value |
+|---|---|
+| Commit | `bf1679fe42e027757c1e86450ec0f851b57b7003` |
+| Subject | Record prompts 06 and 06B before the reflection slice. |
+| Parent | `8be383e573d82096020f0dc98999dce5685c3681` |
+| Remote | none |
+
+The staged diff was the decision client, parser, analyzer queue, issue generation, and the 06/06B build-log section. No `.env`, pem, kubeconfig, model file, or lab snapshot was staged. `git config` was not changed. The author on the command was the identity already present on the checkpoint history.
+
+The reference clone remains `62aaf8a03bf51bdeebd91e55744934779d35d4ca`.
+
+### Decision
+
+Reflection is a scheduled review of one workspace. It is not a second call to `gemini-decision-1`. `Decide`, the decision queue, the generation check, and the Decisions endpoint are unchanged.
+
+`--reflection` defaults off. It does not turn `--gemini` on, and `--gemini` does not read the reflection key. The reflection model is an explicit `--reflection-model`, default `gemini-3.8-flash`. A rejected name is not replaced. The call is `Models.GenerateContent` on `https://generativelanguage.googleapis.com/` with API version `v1beta`. It is not `POST /v1beta/decisions`.
+
+Pinned SDK `google.golang.org/genai` v1.79.1, read locally:
+
+- `shouldEnableAutomaticContinuation` returns true when `AutomaticContinuation` is nil. `GenerateContent` then sends another request for a continuation token, and the comment says each hop is billed. This client sets the flag false. A loopback response with `finishReason=CONTINUATION` and a continuation token produced one HTTP request.
+- `retryHTTPRequest` performs one attempt when options are nil, and one attempt when `Attempts` is 0 or 1. A non-nil config with a nil `Attempts` would use 5. This client sets `Attempts` to 1. A 500 and a 504 were each one HTTP request. A 504 is returned as a transient error. A 500 is not.
+- `genai.NewClient` still consults the process environment. Explicit backend `BackendGeminiAPI`, the caller-supplied key, the pinned base URL, and `v1beta` take precedence. The loopback test set `GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI`, and `GOOGLE_GENAI_API_VERSION` and the request stayed on the test host with the explicit key and `/v1beta/...:generateContent`.
+
+The reflection loop may retry a 429, 503, or 504 once for the whole pass. The retry is the same turn and a second request. It is sent only when the remaining request, input-token, output-token, and cost room can hold another copy of the conversation plus the output reserve. Cancel, deadline, and any other status are not retried. A memory write is never retried.
+
+Per-pass budget, separate from the decision budget of 32 requests and 50 000 input tokens:
+
+| Limit | Value |
+|---|---|
+| Turns | 10 |
+| Tool calls | 16, counting unknown names, invalid arguments, and `submit_reflection` |
+| Requests | 11, including the one transient retry |
+| Input tokens | 32 000, summed across every request |
+| Output tokens | 8 000 |
+| Estimated cost | $0.05 |
+
+The estimate is $0.15 per 1M input tokens and $0.60 per 1M output tokens, the reference flash table. It is a gate, not an invoice. Before a call, the input estimate is the byte length of the system prompt, every turn, and every tool result, divided by two, plus an output reserve of at most 1 024 tokens. After a call, provider usage replaces that estimate when it is present: input is prompt tokens plus tool-use prompt tokens, and output is candidate tokens plus thought tokens. A total with no split is counted at the output rate. A retry adds the conversation again.
+
+A call past the 16th tool call is not dispatched and cannot be the accepted submit. The first valid `submit_reflection` must be the only call in that response. The whole submission is validated before any `remember`. Unknown JSON fields, a second submit, a missing summary, more than three adds, kind `fact`, and an evidence id that was not on a `get_issues` or `get_events` projection reject the submission and write nothing. Note text, including text that names an evidence id, does not create an evidence id.
+
+A reflection note is `type=reflection`, kind `pattern`, `theory`, or `question`, with workspace, cluster, evidence, model, and prompt version. It is not `type=event`. `forget` and `update_code_graph` stay refused. Replace, expire, and reject are not accepted. The first failed or uncertain `remember` stops the rest. A timeout is uncertain and is not sent again.
+
+Health status is computed in this order: `unavailable`, `failed`, `degraded`, `stale`, `reviewed`. There is no `healthy` status. A failed attempt keeps an older summary and is `degraded`. A moved snapshot, a later fingerprint change, or a summary older than 6h is `stale`, unless a write or evidence failure already made it `degraded`. `get_health` on a fresh process is `unavailable`.
+
+The schedule checks one workspace. The first timer delay is 1m, then 10m, sooner when a fingerprint change is inside the 30m early gap. A full pass is due 3h after the last attempt when there are open issues, pressure, no summary, or a summary older than 6h. A change inside the gap returns a wait and is kept. One pass runs at a time. `RunPass` during that pass returns a busy error and does not start a second model loop. Prompt 15's issue hook, debounce, and critical bypass are not implemented.
+
+The prompt is `docs/reflection-system-prompt.md`, version `p07-1`. It is not written to X-Ray.
+
+Importing the root `genai` package added indirect module requirements for Cloud auth and gRPC. Those libraries are not selected. The decision client still uses the interactions client and does not import them for `Decide`.
+
+### Observed result
+
+`go test -count=1 ./...` and `go vet ./...` exited 0. `go test -race -count=1` on reflection, gemini, xray, and `cmd/alwayson` exited 0. The live test is not part of `go test ./...`.
+
+```text
+ok  	github.com/dstekanov/alwayson-learn/cmd/alwayson	3.149s
+ok  	github.com/dstekanov/alwayson-learn/internal/analyzer	2.301s
+ok  	github.com/dstekanov/alwayson-learn/internal/config	2.542s
+ok  	github.com/dstekanov/alwayson-learn/internal/controller	2.707s
+ok  	github.com/dstekanov/alwayson-learn/internal/gemini	2.283s
+ok  	github.com/dstekanov/alwayson-learn/internal/issue	0.406s
+ok  	github.com/dstekanov/alwayson-learn/internal/kube	2.913s
+ok  	github.com/dstekanov/alwayson-learn/internal/logger	0.243s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/client	2.271s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/server	0.651s
+ok  	github.com/dstekanov/alwayson-learn/internal/reflection	3.119s
+ok  	github.com/dstekanov/alwayson-learn/internal/xray	2.458s
+```
+
+The reflection tests covered a four-step scripted trajectory, malformed and missing and double submit, unknown tools, the 17th tool call, input and output and cost and request caps, one transient retry and no retry on 500, cancel, a second `RunPass` while a pass is active, the 30m gap, cross-workspace evidence, an uncertain write that stops the third note, a definite tool error that stops the rest, restart, a snapshot that moves before the write, an X-Ray search error, health precedence, and the 1m first delay.
+
+Live proof used the existing kind context `kind-alwayson-learn`, X-Ray at `127.0.0.1:18086`, and the embedder at `127.0.0.1:18091`. kubectl's current context was `docker-desktop` before and after. No cluster was created or deleted. The synthetic event was deleted. `events.events.k8s.io` in `alwayson-learn` was empty afterward. No `GEMINI_API_KEY` read and no request to `generativelanguage.googleapis.com`.
+
+```bash
+go test -tags live -count=1 -timeout 6m -v ./internal/reflection -run TestLiveScriptedReflection
+```
+
+`TestLiveScriptedReflection` passed in 0.81s. Issue `0a1a28fb37abe72b30a54a332a969798/iss-1`, service `web-0`, severity and starting severity `warning`, event UID `5f013ed0-1c61-4ad7-919e-28b1953ee942`. The model was the script. The recorded trajectory was:
+
+```text
+turn 1 calls=1
+tool_calls=1
+tool get_issues items=1 rejected_scope=0 error=false
+turn 2 calls=1
+tool_calls=2
+tool get_events items=1 rejected_scope=0 error=false
+turn 3 calls=1
+tool_calls=3
+tool search_memory items=5 rejected_scope=0 error=false
+turn 4 calls=1
+tool_calls=4
+submit valid
+write written
+```
+
+`get_health` returned status `reviewed`, one open issue, four turns, four local request counts, estimated input 4 598 and output 248, estimated cost `$0.0008385`. That cost is the byte estimate of the scripted conversation. The provider was not called, and `requests` here counts scripted `Generate` calls. The stored note was `type=reflection`, prompt `p07-1`, evidence `5f013ed0-1c61-4ad7-919e-28b1953ee942 0a1a28fb37abe72b30a54a332a969798/iss-1`. Its text did not contain the event's instruction sentence. The `type=event` fact for the same UID was still present.
+
+### Code path
+
+A Warning still opens or appends an issue and, when `--gemini` is on, still queues one Decisions call for that generation. Reflection does not see that queue. `RunPass` or the scheduler takes one snapshot, then calls the model. Tool results are typed projections with `untrusted: true`. `get_issues` and `get_events` are the only evidence sources. `search_memory` and `recall_memory` go through the existing X-Ray client, one RPC at a time on the shared session, and their text cannot satisfy `evidence`. After a valid submit, the snapshot is taken again. A new fingerprint skips every write and the status is `stale`. Otherwise `RememberOnce` runs once per add.
+
+### Experiment
+
+From this directory:
+
+```bash
+go test -count=1 -v ./internal/reflection -run TestTrajectoryStopsOnOneSubmit
+```
+
+The scripted submit says `One open warning issue on web-0.` and writes one pattern note. Change that summary to two sentences and the pass still returns `reviewed`. Change the memory `kind` from `pattern` to `fact` and the pass writes nothing and `get_health` is `failed`. The test log prints the trajectory.
+
+### Limitations
+
+- This is scripted-model acceptance. It is not acceptance of a live `gemini-3.8-flash` call. That still needs its own provider, credential, data, egress, and spend approval.
+- The health record and the scheduler live in process memory. After a restart, `get_health` is `unavailable` even though the reflection note remains in the session map until its TTL.
+- Constructing the GenerateContent client reads the process environment inside `genai.NewClient`. The explicit endpoint and key win. This phase did not construct that client with the real key.
+- The root `genai` import links Cloud auth and gRPC. Reflection does not select Vertex or ADC.
+- A fingerprint change waits for the next check and the 30m early gap. There is no issue-change debounce and no critical bypass.
+- The analyzer's existing X-Ray reads can still try three times. Reflection search and recall use one attempt per RPC. `remember` uses one attempt.
+- No Prompt 08 prompt seeding, no Prompt 15 banner, no close or merge, no rules, and no UI. Prompt 07 is not committed.
+
+### Next step
+
+Stop. A live reflection model call needs its own approval. Prompt 08 is not approved.
+
+## Prompt 07B — Live reflection integration
+
+Date: 2026-12-05
+
+### Decision
+
+The GenerateContent adapter stayed. Three engineering fixes were applied around it.
+
+The recorded price is the published Gemini Developer API Standard rate for `gemini-3.8-flash` through 31 December 2026: $0.75 per 1M input tokens and $3.75 per 1M output tokens, thinking included. Source: the Gemini Developer API pricing page. The old $0.15 / $0.60 estimate is no longer used. That dollar figure is recorded on the pass and does not stop it. A pass still stops on 10 turns, 16 tool calls, 11 requests, 32 000 input tokens, 8 000 output tokens, the 2-minute call timeout, the pass timeout, or one transient retry for that turn. Each request sets `maxOutputTokens` to the output tokens still allowed, so the provider cap includes thinking.
+
+Tool results stay typed and `untrusted`. An event that did not open an issue is returned with `evidence_eligible: false` and its UID is not evidence. A recalled note is sent only when its evidence id is an open issue in this workspace and cluster. Older session prose is counted in `rejected_scope` and omitted.
+
+A model turn is sent back as the provider content, including thought signatures on function-call parts. Without that, the second request returns HTTP 400.
+
+A transient 429, 503, or 504 is retried once for that turn, and only when the request and token caps still have room. The retry does not apply to memory writes.
+
+### Local proof
+
+`go test -count=1` on reflection, gemini, xray, config, and `cmd/alwayson` exited 0 after the fixes. `go vet` on those packages exited 0. `go test -race -count=1` on reflection, gemini, and xray exited 0.
+
+The new tests that passed:
+
+- `TestTickLogsScheduledAndChange` logged `trigger=scheduled`, kept a fingerprint change inside 30 minutes from starting a pass, then logged `trigger=change`.
+- `TestDeferredTickDoesNotStartASecondPass` logged `reflection check deferred` and left the model call count at 1.
+- `TestProjectionScopesAdversarialAndControl` kept the instruction sentence in `untrusted_text`, dropped the foreign workspace event, omitted an old note that cited `iss-foreign`, and refused a write that cited the control UID.
+- `TestThoughtSignatureIsEchoedOnTheNextTurn` showed the signature in the next request body.
+- `TestALaterTurnCanStillRetryOnce` retried a later turn after an earlier turn had already retried.
+
+`TestLiveScriptedReflection` passed again on the existing kind cluster and X-Ray. `search_memory` returned `items=0 rejected_scope=5`. The scripted write was still one `type=reflection` note. kubectl stayed `docker-desktop`.
+
+### Live model
+
+Five passes called `gemini-3.8-flash` through `generateContent` on `https://generativelanguage.googleapis.com/`. `--gemini` was off. Every issue log says `fallback=gemini disabled`, and the starting severity stayed `warning`. No `/decisions` request appears in the log.
+
+The provider model id on every successful response was `gemini-3.8-flash`. The model chose the tools. One first turn was:
+
+```text
+get_issues      items=2  rejected_scope=0
+get_events      items=3  rejected_scope=0
+get_services    items=3  rejected_scope=0
+search_memory   items=1  rejected_scope=4
+recall_memory   items=1  rejected_scope=4
+```
+
+Later passes also called `recall_memory` and `search_memory` on following turns. `get_issues` saw the two `LearnRestart` issues. `get_events` saw those two plus the payments control. Memory hits outside the open issues were rejected. The first follow-up request, before thought signatures were echoed, failed with HTTP 400: the function call was missing a thought signature. After the echo, later turns were accepted.
+
+No pass reached `submit_reflection`. After one to three successful tool turns, the next request returned HTTP 503 or 504. The bounded retry for that turn also failed. The provider text on the last 503 was: "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later." The pass stopped there. No reflection note was written for these live passes. `get_health` was `failed`.
+
+Successful responses reported this usage. Failed 503 and 504 responses did not include usage. The published page says a non-200 response is not charged. The estimate below uses only the successful responses.
+
+| | Input tokens | Output tokens | Latency |
+|---|---|---|---|
+| First tool turn, several runs | 851–861 | 187–310 | 29–114 s |
+| Later tool turns | 1891–2007 | 42–1077 | 64–109 s |
+| Sum of successful responses | 14040 | 3650 | |
+
+At the published Standard rate that sum is about $0.024. It is not an invoice. The fixture events were deleted. `events.events.k8s.io` in `alwayson-learn` was empty afterward. kubectl remained `docker-desktop`.
+
+### Limitations
+
+The live model calls tools and the provider names `gemini-3.8-flash`. A high-demand 503/504 arrives before `submit_reflection`, so this run does not contain a validated live memory write or a `reviewed` health record from the real model. The scripted pass still does. Prompt 08 is not started. There is no commit and no push.
+
+### Paid-key retry
+
+Date: 2026-12-05
+
+After a payment method was added to the same API key, one more `TestLiveGeminiReflection` ran. The follow-up requests were accepted. One request in the pass still returned HTTP 504 and the turn retry succeeded. The provider model id remained `gemini-3.8-flash`.
+
+```text
+turn 1  get_issues items=2, get_events items=3, get_services items=3, recall_memory items=0 rejected_scope=5
+turn 2  submit malformed
+turn 3  search_memory items=0 rejected_scope=5
+turn 4  submit valid, write none
+```
+
+`get_health` for that pass was `reviewed`. Memory writes were 0: the accepted submit had no memory operations. No `type=reflection` note was stored. Issue starting severity stayed `warning` and the decision fallback stayed `gemini disabled`.
+
+Successful responses reported input tokens 851, 1832, 3480, and 3906, and output tokens 189, 1613, 385, and 4363. The pass record, which also estimates the 504 attempt, is 12 969 input and 6 550 output, about $0.034 at the published Standard rate. The fixture events were deleted. kubectl stayed `docker-desktop`.
+
+### Next step
+
+Stop. Prompt 08 is not approved.
+
+## Prompt 08 — Prompts in X-Ray memory
+
+Date: 2026-12-05
+
+### Decision
+
+The reflection system prompt is an X-Ray note. A pass accepts it only when the SHA-256 of the full node text, and the version line inside that text, match the local registry in `internal/prompt/registry.go`. The registry entry is version `p07-1` and digest `2f42ed09c59f6648cfb2d6d4cca5f142d006983816eeca4e35888d1da9bb8d01`, the TrimSpace bytes of `docs/reflection-system-prompt.md`. The note attribute `prompt_hash` is not read. A forged note whose own hash matches its forged text is `unverified`, and the provider is not called.
+
+The note must be in the configured memory map, with `memory_key=prompt:<key>` (default `prompt:reflection-system-prompt`), `type=prompt`, and `workspace=global`. Search hits supply a `qn` only. The body comes from one `get_graph_node`. Empty text, a preview-only node, and a `…` or `...` ending are `untrusted`. Two notes with the same key, or a full search page, are `ambiguous` or `outage`. A complete miss is `missing`. A read error is `outage`.
+
+`--reflection-prompt-seed` writes the approved file once, with `ttl=never`, only after that lookup is complete and empty. It does not forget, overwrite, or retry the write. An unapproved file is refused before any write. A cache younger than `--reflection-prompt-ttl` (default 5m) is reused. After the TTL, a failed read fails the pass and does not return the expired copy. The reference loader at `62aaf8a` returns that expired copy on a non-missing read error. This process does not.
+
+The compiled contract in `internal/reflection/prompt.go` is appended after the verified text. Tool declarations stay in `toolDecls`. Event message text, recalled note text, and prompt-note text are omitted from the tool JSON sent to GenerateContent. Structured ids remain. A transient 429, 503, or 504 is still retried once per turn when request and token room remain, inside the 11-request cap.
+
+### Observed result
+
+`go test -count=1 ./...` and `go vet ./...` exited 0. `go test -race -count=1` on `internal/prompt`, `internal/reflection`, and `internal/xray` exited 0. `make build` wrote `bin/alwayson`.
+
+`TestLivePromptSeedReadCacheAndRestart` passed against X-Ray at `127.0.0.1:18086`. kubectl stayed `docker-desktop`. The synthetic key `prompt:p08-learn-20261206T034818651100000` was seeded once. A fresh cache did not search again. After the injected clock passed the TTL, the reload returned the same digest. A second loader with a different file returned `unverified` and did not write. Forged, truncated, missing, and two-note keys failed closed. Two concurrent seeds left one accepted note (`status=ok`); the log says the other seed was skipped. No `forget` or `update_code_graph` call was made. The count of notes on `prompt:reflection-system-prompt` was unchanged by that test.
+
+`TestLiveScriptedReflection` passed. Its prompt source is `scripted-file`, the registry digest, and it did not call Gemini. `get_health` was `reviewed`. That run is a scripted diagnostic.
+
+`TestLiveGeminiReflection` called `gemini-3.8-flash` through `generateContent` with the note loaded from X-Ray. `--gemini` was off, and the decision log says `fallback=gemini disabled`. The first harness run used 4 turns and ended on `submit malformed` with no turn left to correct it: 10 329 input, 3 265 output, about $0.020. The harness was then set to the product cap of 10 turns. The second run used the stored prompt and stopped at the product output cap, 7 997 of 8 000 output tokens, after another malformed submit: 32 191 input, 7 997 output, about $0.054. `get_health` was not read for that failed pass because the test stopped on the missing submit. The pass log recorded `prompt_status=ok`, version `p07-1`, the registry digest, and the note qn. No reflection note was written. These figures are the pass estimate at the published Standard rate, not an invoice.
+
+### Limitations
+
+The loaded-workspace Gemini passes did not reach a validated `submit_reflection`. The empty-workspace pass in Prompt 09 did. Synthetic prompt keys from the live tests remain in the `session` map until their `ttl=never` notes are removed outside this slice. The production key was not written by those tests.
+
+## Prompt 09 — Run on the trial cluster
+
+Date: 2026-12-05
+
+### Decision
+
+No new product path. `bin/alwayson` was started on the existing kind context `kind-alwayson-learn`, X-Ray `127.0.0.1:18086`, and loopback MCP `127.0.0.1:18109`. `--gemini` and `--reflection` were both set. The reflection seed flag pointed at the approved file. kubectl's current context stayed `docker-desktop`. The pre-existing X-Ray processes on 18086, 18085, and 18095 were not stopped.
+
+### Observed result
+
+The first process was PID 6758, MCP `127.0.0.1:18109/mcp`, analyzer process `0bfa818fe853adfb4960493cf5120d70`. The log says the prompt seed wrote once: version `p07-1`, digest `2f42ed09c59f6648cfb2d6d4cca5f142d006983816eeca4e35888d1da9bb8d01`, source `session//memory/20261206T035240.098Z-system-prompt-reflection-system-prompt.md::20261206T035240.098Z-system-prompt-reflection-system-prompt`. The informer logged `event cache synced`.
+
+Owned events `p09-web0` (`LearnRestart`, Pod `web-0`) and `p09-pay` (`LearnQuiet`, Pod `payments`) were created with `kubectl --context kind-alwayson-learn`.
+
+| Step | Evidence |
+|---|---|
+| Informer | Warning add for `p09-web0`, UID `94803ad5-e225-444c-80dc-c2064ec9f5a0` |
+| Fact | `session//memory/20261206T035254.742Z-warning-web-0.md::20261206T035254.742Z-warning-web-0` |
+| Issue | `0bfa818fe853adfb4960493cf5120d70/iss-1`, service `web-0`, blast `0.4`, starting severity `warning` |
+| Decision1 | `method=decisions`, model `models/gemini-decision-1`, 242 input tokens, 0 output tokens recorded, latency 278 ms. Verdict `info`, applied severity `info`, `clamp=false`, starting severity remained `warning` |
+| Control | `p09-pay` UID `c4f3c78d-f02c-497d-a4a9-090f52e680b1`, blast `0.1`, fact stored, no issue |
+| Reflection | `trigger=scheduled`, tools `get_issues` 1, `get_events` 2, `get_services` 2, then `submit malformed`, then the output cap. Status `failed`. Memory writes 0. 36 278 input, 7 997 output, about $0.057. Prompt status `ok` with the same digest and qn |
+
+`get_health` on that process returned `failed`, `last_error=reflection budget exceeded`, and the prompt version, digest, and source. The fact node was still readable from X-Ray.
+
+PID 6758 was stopped with SIGTERM. The events were deleted. X-Ray PID 59241 and the other X-Ray processes stayed up. kubectl stayed `docker-desktop`.
+
+The replacement process is PID 9534, same listen address, analyzer process `9f8de002022955849da34af21c966e23`. The seed log says `wrote=false` and `prompt_seeded=false`, with the same version, digest, and qn. Immediately after start, `get_health` was `unavailable` with note `no reflection pass has been attempted in this process`. The web-0 fact node was still present, including evidence `94803ad5-e225-444c-80dc-c2064ec9f5a0`.
+
+The first scheduled pass on the restarted process, with no open issues, called `gemini-3.8-flash` and submitted with no memory writes. `get_health` was `reviewed`. The record shows prompt status `ok`, version `p07-1`, the same digest and qn, 2 812 input tokens, 489 output tokens, about $0.0039, and `memory_written=0`. The trajectory included `search_memory items=0 rejected_scope=5`. The model's summary says no items were returned. That is what the projection contained. Five notes were counted as out of scope, so the summary is not a statement that the map is empty.
+
+`events.events.k8s.io` in `alwayson-learn` was empty after the delete. The logs at `/tmp/alwayson-learn-trial/09-a.log` and `09-b.log` do not contain the API key. There is no commit and no push.
+
+The commands and the stop command are in `docs/trial-runbook.md`.
+
+### Limitations
+
+The reflection pass that saw the open issue did not submit. It stopped at the 8 000 output-token cap after a malformed submit. The pass that submitted had an empty issue list and wrote no memory. Decision1 and reflection were both real provider calls, on the trial process. The earlier `TestLiveGeminiReflection` runs were separate from this process and did not enable Decision1.
+
+## Batch 2 — Prompts 12, 10, 11, and 14
+
+Date: 2026-12-05
+
+### Decision
+
+The four slices were implemented in order: dependency tools, then the UI with chat and voice, then the graph search, then the chat controls and Markdown renderer. Prompt 13, 15, and 16 were not started. Decision1 still uses only `gemini-decision-1` through the Decisions API. Reflection still uses `gemini-3.8-flash` and the `p07-1` registry entry. No commit and no push.
+
+`downstream` remains the Prompt 05 meaning: the services this one calls. `upstream` remains the callers. `get_dependencies` direction `down` walks calls and direction `up` walks callers, so the walk matches those fields. A name that matches two catalog nodes is rejected. A QN selects one node. Depth 0 means 1, and a depth outside 1 through 3 is an error. Cycles are reported and not expanded. A named edge with no node is missing. Edges past the depth set `truncated`. The snapshot source and map are on the result.
+
+The chat and voice models were checked against `GET /v1beta/models` before the defaults were chosen. `gemini-3-flash-preview` supports `generateContent`. `gemini-3.8-live` supports `bidiGenerateContent`. The process does not substitute another model. The Gemini key stays in the server. Chat accepts the X-Ray note only when its full text matches the separate `p10-1` registry entry. The reflection registry does not accept that text.
+
+### Prompt 12 result
+
+`get_services` now returns `upstream`, `downstream`, `upstream_count`, `downstream_count`, and `dependents`. An exact name or QN reads the loaded catalog node. `get_dependencies` is on the MCP server, `Server.Call`, `/api/dependencies`, chat, voice, and reflection. `remember`, `forget`, and `get_usage` stay rejected.
+
+`go test -count=1 ./internal/catalog ./internal/mcp/server` passed. The learning catalog walk from `web-0` down one hop is `payments`, provenance `calls`, source `file`. The `a → b → c → a` fixture reports the cycle, the missing `ghost` edge, and truncation at depth 1.
+
+### Prompt 10 result
+
+`internal/ui` embeds the ES modules with `go:embed`. `/` and `/api` are on the same loopback listener as `/mcp`. Host, Origin, and `Sec-Fetch-Site: cross-site` are rejected. CSP is `default-src 'self'`. The read-only allowlist is `get_version`, `get_issues`, `get_events`, `get_services`, `get_health`, and `get_dependencies`.
+
+`POST /api/chat` streams `tool`, `text`, `done`, and `error`. The loop stops at 6 turns, 8 tool calls, cancel, or the 2 minute request timeout. There is no dollar gate. An unverified prompt does not call the model.
+
+`GET /api/voice` proxies Gemini Live. The browser sends audio only after the mic button is clicked, and only on localhost or HTTPS.
+
+### Prompt 11 result
+
+`/api/graph` returns the catalog when the event buffer is empty. The page shows a dark card, a circular layout, a curved edge from `web-0` to `payments`, a treemap toggle, and the critical, signal, and catalog-only legend. Search matches name, namespace, team, domain, and QN in the browser, dims the other nodes, can include one hop, writes `#graph?q=…`, and uses `/`, Enter, and Escape. Typing `payments` changed the title to `Service graph (1/3)` and the hooked `fetch` count stayed 0.
+
+### Prompt 14 result
+
+Send is a filled arrow and is disabled while the box is empty. The mic is an outlined circle. Listening turns it red, pulses, and sets the status to `Listening… tap to stop`. Model and voice text go through `markdown.js`: headings, lists, tables, code with Copy, `http` and `https` links, issue chips, and backtick service chips. `javascript:`, `data:`, userinfo URLs, and raw HTML stay text. `node --test internal/ui/static/markdown.test.mjs internal/ui/static/graph.test.mjs` passed, 7 tests. `node --check` passed on the modules.
+
+### Observed commands
+
+```text
+go test -count=1 ./...
+go vet ./...
+go test -race -count=1 ./internal/catalog ./internal/chat ./internal/ui ./internal/mcp/server ./internal/reflection ./internal/prompt ./internal/config ./cmd/alwayson ./internal/xray ./internal/gemini
+make build
+node --test internal/ui/static/markdown.test.mjs internal/ui/static/graph.test.mjs
+```
+
+All of those exited 0 after the voice test double stopped sharing a string across goroutines. The full `./...` run does not include `-tags live`.
+
+Live chat, registry checked, synthetic catalog, model `gemini-3-flash-preview`:
+
+| Call | Tool | Answer | Input tokens | Output tokens |
+|---|---|---|---|---|
+| `TestLiveDependencyQuestion` | `get_dependencies` `web-0` `down` | `` `web-0` depends on `payments`. `` | 1668 | 268 |
+| `POST /api/chat` on PID 22739 | `get_dependencies` `web-0` `down` | `` `web-0` depends on `payments`. The source is `file`. `` | 1628 | 229 |
+
+`TestLiveVoiceSession` connected to `gemini-3.8-live` on the same pinned v1beta client, sent the text `Say ready.`, and received 40322 bytes of audio. No microphone was opened. The test did not record a token split for that session.
+
+The browser at `http://127.0.0.1:18110/` showed the 3-node graph with zero events, `No events in this process.`, health `unavailable`, and the chat composer with Send disabled until the box had text. kubectl's current context stayed `docker-desktop`.
+
+### Trial processes
+
+| PID | Command | Stop |
+|---|---|---|
+| 22739 | `bin/alwayson` on `127.0.0.1:18110` | `kill -TERM 22739` |
+| 18600 | `bin/xray graph serve-snapshots` on `127.0.0.1:18086` | `kill -TERM 18600` |
+| 18053 | `llama-server` on `127.0.0.1:18091` | `kill -TERM 18053` |
+
+PID 9534 was not running. A first trial on the same port, PID 6984, was started with chat and voice off. `SIGTERM` closed its listener while the informer stayed blocked on the refused kind API, so that owned process was then stopped with `SIGKILL`. The lab processes on 18085, 18090, and 18095 were not stopped.
+
+The chat note was written once: `session//memory/20261206T052421.297Z-system-prompt-chat-system-prompt.md::20261206T052421.297Z-system-prompt-chat-system-prompt`. The reflection note was already present, so its seed did not write. The log does not contain the API key.
+
+### Limitations
+
+`kubectl --context kind-alwayson-learn` received connection refused from `https://127.0.0.1:62961`, so this process did not ingest a new Event. The graph is the file catalog, source `file`, and `/api/graph` says so. A `SIGTERM` while that API is refused can close the port without the process exiting. Chat and voice have no dollar cap; the bounds are turns, tool calls, and time. Prompt 13, 15, and 16 were not implemented. There is no commit and no push.
+
+### Next step
+
+Stop. Prompt 13 is not approved.
+
+
+

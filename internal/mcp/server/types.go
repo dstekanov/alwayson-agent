@@ -3,6 +3,7 @@ package server
 import (
 	"time"
 
+	"github.com/dstekanov/alwayson-learn/internal/catalog"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
 )
@@ -13,7 +14,21 @@ type Sources struct {
 	Issues   IssueSource
 	Events   EventSource
 	Services ServiceSource
+	Catalog  CatalogSource
+	Health   HealthSource
 	Now      func() time.Time
+}
+
+// CatalogSource is the full service graph. A nil source leaves get_services
+// on the process cache. A loaded snapshot, including an empty one, is the
+// catalog those tools read.
+type CatalogSource interface {
+	Snapshot() catalog.Snapshot
+}
+
+// HealthSource is the reflection record. A nil source reports unavailable.
+type HealthSource interface {
+	Health() (status string, records []map[string]any, note string)
 }
 
 // IssueSource is the process issue store.
@@ -175,17 +190,27 @@ type serviceOut struct {
 	Total      int              `json:"total"`
 	NextOffset int              `json:"next_offset,omitempty"`
 	Note       string           `json:"note,omitempty"`
+	Matches    []string         `json:"matches,omitempty"`
+	Source     string           `json:"source,omitempty"`
+	Stale      bool             `json:"stale,omitempty"`
 }
 
 type serviceItem struct {
-	Name           string   `json:"name,omitempty"`
-	QN             string   `json:"qn,omitempty"`
-	Tier           *int     `json:"tier,omitempty"`
-	Team           string   `json:"team,omitempty"`
-	BlastRadius    *float64 `json:"blast_radius,omitempty"`
-	Downstream     []string `json:"downstream"`
-	Upstream       []string `json:"upstream"`
-	OpenIssueCount int      `json:"open_issue_count"`
-	Cluster        string   `json:"cluster,omitempty"`
-	LastResolved   string   `json:"last_resolved,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	QN              string   `json:"qn,omitempty"`
+	Namespace       string   `json:"namespace,omitempty"`
+	Domain          string   `json:"domain,omitempty"`
+	Tier            *int     `json:"tier,omitempty"`
+	Team            string   `json:"team,omitempty"`
+	BlastRadius     *float64 `json:"blast_radius,omitempty"`
+	Downstream      []string `json:"downstream"`
+	Upstream        []string `json:"upstream"`
+	DownstreamCount int      `json:"downstream_count"`
+	UpstreamCount   int      `json:"upstream_count"`
+	Dependents      int      `json:"dependents"`
+	MissingEdges    int      `json:"missing_edges,omitempty"`
+	OpenIssueCount  int      `json:"open_issue_count"`
+	Cluster         string   `json:"cluster,omitempty"`
+	Source          string   `json:"source,omitempty"`
+	LastResolved    string   `json:"last_resolved,omitempty"`
 }

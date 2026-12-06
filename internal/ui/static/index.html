@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>alwayson</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>alwayson</h1>
+    <p id="status"></p>
+  </header>
+  <nav>
+    <button type="button" data-view="graph">Graph</button>
+    <button type="button" data-view="events">Events</button>
+    <button type="button" data-view="issues">Issues</button>
+    <button type="button" data-view="health">Health</button>
+    <button type="button" data-view="chat">Chat</button>
+  </nav>
+  <main id="view"></main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

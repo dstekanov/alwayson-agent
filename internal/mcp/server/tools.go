@@ -25,7 +25,7 @@ var (
 	serviceSorts    = map[string]bool{"name": true, "last_resolved": true, "blast_radius": true, "tier": true, "open_issue_count": true}
 	issueFields     = map[string]bool{"issue_id": true, "process": true, "issue_ref": true, "workspace": true, "cluster": true, "service": true, "severity": true, "starting_severity": true, "status": true, "series_count": true, "event_count": true, "first_seen": true, "last_seen": true, "memory": true, "tier": true, "team": true, "blast_radius": true, "events": true, "decision": true}
 	eventFields     = map[string]bool{"uid": true, "resource_version": true, "namespace": true, "event_name": true, "reason": true, "message": true, "involved_kind": true, "involved_namespace": true, "involved_name": true, "series_count": true, "suppressed_callbacks": true, "service": true, "outcome": true, "memory": true, "workspace": true, "cluster": true, "first_seen": true, "last_seen": true}
-	serviceFields   = map[string]bool{"name": true, "qn": true, "tier": true, "team": true, "blast_radius": true, "downstream": true, "upstream": true, "open_issue_count": true, "cluster": true, "last_resolved": true}
+	serviceFields   = map[string]bool{"name": true, "qn": true, "namespace": true, "domain": true, "tier": true, "team": true, "blast_radius": true, "downstream": true, "upstream": true, "downstream_count": true, "upstream_count": true, "dependents": true, "missing_edges": true, "open_issue_count": true, "cluster": true, "source": true, "last_resolved": true}
 )
 
 type sortKey struct {
@@ -115,7 +115,8 @@ func (s *Server) getEvents(_ context.Context, _ *mcp.CallToolRequest, in eventAr
 
 func (s *Server) getServices(_ context.Context, _ *mcp.CallToolRequest, in serviceArgs) (*mcp.CallToolResult, serviceOut, error) {
 	empty := serviceOut{Services: []map[string]any{}}
-	if s == nil || s.src.Services == nil {
+	g, ok := s.readGraph()
+	if !ok {
 		empty.Note = "service catalog is not configured"
 		return nil, empty, nil
 	}
@@ -123,25 +124,15 @@ func (s *Server) getServices(_ context.Context, _ *mcp.CallToolRequest, in servi
 	if err != nil {
 		return nil, empty, err
 	}
-	counts := openCounts(s.src.Issues)
+	if name, qn := strings.TrimSpace(in.Name), strings.TrimSpace(in.QN); name != "" || qn != "" {
+		return s.oneService(g, name, qn, q)
+	}
 	var views []serviceItem
-	for _, rec := range s.src.Services.List() {
-		item := newServiceItem(rec, counts[rec.Cluster+"\x00"+rec.Name])
+	for _, node := range g.Nodes() {
+		item, rec := s.serviceView(g, node)
 		if matchService(item, rec, q, in) {
 			views = append(views, item)
 		}
-	}
-	if strings.TrimSpace(in.Name) != "" || strings.TrimSpace(in.QN) != "" {
-		items, err := projectAll(views, q.fields, serviceFields)
-		if err != nil {
-			return nil, empty, err
-		}
-		out := serviceOut{Services: items, Total: len(views)}
-		if len(views) == 0 {
-			out.Note = "no matching service"
-			out.Services = []map[string]any{}
-		}
-		return nil, out, nil
 	}
 	sort.SliceStable(views, func(i, j int) bool { return lessService(views[i], views[j], q.sort) })
 	page, total, next, err := cutPage(views, q.limit, q.offset)
@@ -152,7 +143,11 @@ func (s *Server) getServices(_ context.Context, _ *mcp.CallToolRequest, in servi
 	if err != nil {
 		return nil, empty, err
 	}
-	return nil, serviceOut{Services: items, Total: total, NextOffset: next}, nil
+	out := serviceOut{Services: items, Total: total, NextOffset: next, Source: g.Source(), Stale: g.Stale()}
+	if total == 0 && g.Note() != "" {
+		out.Note = g.Note()
+	}
+	return nil, out, nil
 }
 
 type query struct {
@@ -580,29 +575,6 @@ func newEventItem(rec observe.EventRecord) eventItem {
 	}
 }
 
-func newServiceItem(rec observe.ServiceRecord, open int) serviceItem {
-	item := serviceItem{
-		Name: rec.Name, QN: rec.QN, Team: rec.Team, Cluster: rec.Cluster,
-		Downstream: append([]string{}, rec.Downstream...), Upstream: append([]string{}, rec.Upstream...),
-		OpenIssueCount: open, LastResolved: rfc3339(rec.Resolved),
-	}
-	if item.Downstream == nil {
-		item.Downstream = []string{}
-	}
-	if item.Upstream == nil {
-		item.Upstream = []string{}
-	}
-	if rec.TierKnown {
-		tier := rec.Tier
-		item.Tier = &tier
-	}
-	if rec.BlastKnown {
-		blast := rec.Blast
-		item.BlastRadius = &blast
-	}
-	return item
-}
-
 func openCounts(src IssueSource) map[string]int {
 	out := map[string]int{}
 	if src == nil {
@@ -735,6 +707,28 @@ func cmpOptionalInt(a, b *int, desc bool) int {
 		n = -n
 	}
 	return n
+}
+
+type healthArgs struct{}
+
+type healthOut struct {
+	Status  string           `json:"status"`
+	Records []map[string]any `json:"records"`
+	Note    string           `json:"note,omitempty"`
+}
+
+func (s *Server) getHealth(_ context.Context, _ *mcp.CallToolRequest, _ healthArgs) (*mcp.CallToolResult, healthOut, error) {
+	if s == nil || s.src.Health == nil {
+		return nil, healthOut{Status: "unavailable", Records: []map[string]any{}, Note: "reflection health is not configured"}, nil
+	}
+	status, records, note := s.src.Health.Health()
+	if records == nil {
+		records = []map[string]any{}
+	}
+	if status == "" {
+		status = "unavailable"
+	}
+	return nil, healthOut{Status: status, Records: records, Note: note}, nil
 }
 
 func cutPage[T any](items []T, limit, offset int) ([]T, int, int, error) {

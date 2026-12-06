@@ -1,9 +1,9 @@
 // Package server exposes this process as an MCP server.
 //
-// The tools are get_version, get_issues, get_events, and get_services.
-// They read the in-memory records of this process. The server does not watch
-// Kubernetes and does not call x-ray. Streamable HTTP is stateless, so each
-// POST has its own short-lived SDK session. Shutdown closes the listener.
+// The tools are get_version, get_issues, get_events, get_services, get_health,
+// and get_dependencies. They read this process. A loaded catalog snapshot is
+// the service graph; otherwise get_services reads the resolved-service cache.
+// Streamable HTTP is stateless. Shutdown closes the listener.
 package server
 
 import (
@@ -36,6 +36,7 @@ type Server struct {
 	log       zerolog.Logger
 	logMu     sync.Mutex
 	mcp       *mcp.Server
+	mux       *http.ServeMux
 	handler   http.Handler
 	http      *http.Server
 	bound     atomic.Pointer[string]
@@ -43,9 +44,9 @@ type Server struct {
 	entered   atomic.Int32
 }
 
-// New builds a server that serves get_version, get_issues, get_events, and
-// get_services. It does not listen until Start. A nil source returns an empty
-// list from that tool.
+// New builds a server that serves the read-only tools. It does not listen
+// until Start. A nil source returns an empty list from that tool. get_health
+// reports unavailable when no reflection record exists.
 func New(addr string, info version.Info, log zerolog.Logger, src Sources) *Server {
 	impl := &mcp.Implementation{Name: "alwayson-learn", Version: info.Version}
 	srv := mcp.NewServer(impl, &mcp.ServerOptions{Logger: slog.New(slog.DiscardHandler)})
@@ -72,9 +73,18 @@ func New(addr string, info version.Info, log zerolog.Logger, src Sources) *Serve
 	}, s.getEvents)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:         "get_services",
-		Description:  "List catalog services this process has resolved, or one service by exact name or qn. Unknown blast radius is omitted. Read-only. This tool does not search x-ray.",
+		Description:  descServices,
 		OutputSchema: listSchema[serviceOut]("services"),
 	}, s.getServices)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:         "get_dependencies",
+		Description:  descDeps,
+		OutputSchema: listSchema[depOut]("upstream"),
+	}, s.getDependencies)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_health",
+		Description: "Return the latest reflection record for this process. Status is unavailable, failed, degraded, stale, or reviewed. A missing record is unavailable.",
+	}, s.getHealth)
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return srv
 	}, &mcp.StreamableHTTPOptions{
@@ -86,8 +96,26 @@ func New(addr string, info version.Info, log zerolog.Logger, src Sources) *Serve
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", stream)
 	mux.Handle("/mcp/", stream)
+	s.mux = mux
 	s.handler = s.guard(mux)
 	return s
+}
+
+// Mux is the listener mux. Routes added to it pass through the Host and Origin guard.
+func (s *Server) Mux() *http.ServeMux {
+	if s == nil {
+		return nil
+	}
+	return s.mux
+}
+
+// Handle adds a route on the same listener as /mcp. The Host, Origin, and
+// cross-site checks wrap every route. Call it before Start.
+func (s *Server) Handle(pattern string, h http.Handler) {
+	if s == nil || s.mux == nil || h == nil || pattern == "" {
+		return
+	}
+	s.mux.Handle(pattern, h)
 }
 
 // Handler is the Streamable HTTP handler, including the Host and Origin checks.
@@ -209,6 +237,15 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		if origin := r.Header.Get("Origin"); origin != "" && !originAllowed(origin, r.Host) {
 			s.writeLog(func(log zerolog.Logger) {
 				log.Warn().Str("reason", "origin").Msg("mcp request rejected")
+			})
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
+		case "", "same-origin", "none":
+		default:
+			s.writeLog(func(log zerolog.Logger) {
+				log.Warn().Str("reason", "cross-site").Msg("mcp request rejected")
 			})
 			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return

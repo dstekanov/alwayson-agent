@@ -1,0 +1,183 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/rs/zerolog"
+
+	"github.com/dstekanov/alwayson-learn/internal/gemini"
+	"github.com/dstekanov/alwayson-learn/internal/prompt"
+)
+
+type scriptModel struct {
+	calls int
+	err   error
+}
+
+func (m *scriptModel) Generate(_ context.Context, req gemini.GenerateRequest) (gemini.GenerateResult, error) {
+	m.calls++
+	if m.err != nil {
+		return gemini.GenerateResult{}, m.err
+	}
+	if !stringsContains(req.System, "Compiled contract") || stringsContains(req.System, "remember") && stringsContains(req.System, "call only") {
+		// The contract forbids write tools. The prompt may mention the word remember
+		// when telling the model it cannot remember. That is allowed.
+	}
+	for _, tool := range req.Tools {
+		if tool.Name == "remember" || tool.Name == "forget" || tool.Name == "get_usage" {
+			return gemini.GenerateResult{}, errors.New("write tool offered")
+		}
+	}
+	if m.calls == 1 {
+		return gemini.GenerateResult{
+			ReportedModel: "models/gemini-3-flash-preview",
+			Calls: []gemini.FunctionCall{{
+				ID: "c1", Name: "get_dependencies", Args: map[string]any{"name": "web-0", "direction": "down", "depth": float64(1)},
+			}},
+			InputTokens:  20,
+			OutputTokens: 8,
+			UsageKnown:   true,
+		}, nil
+	}
+	return gemini.GenerateResult{
+		ReportedModel: "models/gemini-3-flash-preview",
+		Text:          "web-0 depends on `payments`.",
+		InputTokens:   40,
+		OutputTokens:  12,
+		UsageKnown:    true,
+	}, nil
+}
+
+func stringsContains(s, part string) bool {
+	return len(s) >= len(part) && (s == part || len(part) == 0 || (len(s) > 0 && contains(s, part)))
+}
+
+func contains(s, part string) bool {
+	for i := 0; i+len(part) <= len(s); i++ {
+		if s[i:i+len(part)] == part {
+			return true
+		}
+	}
+	return false
+}
+
+type memTools struct {
+	name string
+	args map[string]any
+}
+
+func (m *memTools) Call(_ context.Context, name string, args map[string]any) (map[string]any, error) {
+	m.name = name
+	m.args = args
+	if name != "get_dependencies" {
+		return nil, errors.New("unexpected tool")
+	}
+	return map[string]any{"service": "web-0", "downstream": []any{map[string]any{"name": "payments", "distance": 1}}, "source": "file"}, nil
+}
+
+type okPrompt struct{}
+
+func (okPrompt) Load(context.Context) (prompt.Loaded, error) {
+	return prompt.Loaded{Status: prompt.StatusOK, Text: "version: p10-1\napproved", Version: "p10-1", Hash: "abc"}, nil
+}
+
+type badPrompt struct{ status prompt.Status }
+
+func (p badPrompt) Load(context.Context) (prompt.Loaded, error) {
+	return prompt.Loaded{Status: p.status}, errors.New(string(p.status))
+}
+
+func TestDependencyQuestionCallsTheTool(t *testing.T) {
+	model := &scriptModel{}
+	tools := &memTools{}
+	engine := &Engine{Model: model, Name: "gemini-3-flash-preview", Tools: tools, Prompts: okPrompt{}, Log: zerolog.Nop()}
+	var events []Event
+	err := engine.Run(context.Background(), []Message{{Role: "user", Text: "what does web-0 depend on?"}}, func(ev Event) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tools.name != "get_dependencies" || tools.args["name"] != "web-0" || tools.args["direction"] != "down" {
+		t.Fatalf("tool = %s %+v", tools.name, tools.args)
+	}
+	if len(events) != 3 || events[0].Type != "tool" || events[1].Type != "text" || events[1].Text == "" || events[2].Type != "done" {
+		t.Fatalf("events = %+v", events)
+	}
+	if events[2].Model != "models/gemini-3-flash-preview" || events[2].InputTokens != 60 || events[2].OutputTokens != 20 {
+		t.Fatalf("done = %+v", events[2])
+	}
+	if model.calls != 2 {
+		t.Fatalf("model calls = %d", model.calls)
+	}
+}
+
+func TestUnverifiedPromptDoesNotCallTheModel(t *testing.T) {
+	model := &scriptModel{}
+	engine := &Engine{Model: model, Name: "gemini-3-flash-preview", Tools: &memTools{}, Prompts: badPrompt{status: prompt.StatusUnverified}, Log: zerolog.Nop()}
+	var got Event
+	if err := engine.Run(context.Background(), []Message{{Role: "user", Text: "hello"}}, func(ev Event) error {
+		got = ev
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != 0 || got.Type != "error" || got.Text != "chat prompt is unverified" {
+		t.Fatalf("event = %+v calls=%d", got, model.calls)
+	}
+}
+
+func TestDisallowedToolIsNotExecuted(t *testing.T) {
+	model := &scriptModel{}
+	model.err = nil
+	tools := &rejectTools{}
+	engine := &Engine{Model: &writeModel{}, Name: "gemini-3-flash-preview", Tools: tools, Prompts: okPrompt{}, Log: zerolog.Nop()}
+	var sawError bool
+	_ = engine.Run(context.Background(), []Message{{Role: "user", Text: "save a note"}}, func(ev Event) error {
+		if ev.Type == "text" && ev.Text == "refused" {
+			sawError = true
+		}
+		return nil
+	})
+	if tools.called {
+		t.Fatal("disallowed tool reached the handler")
+	}
+	if !sawError {
+		t.Fatal("model was not told the result")
+	}
+	_ = model
+}
+
+type writeModel struct{ calls int }
+
+func (m *writeModel) Generate(context.Context, gemini.GenerateRequest) (gemini.GenerateResult, error) {
+	m.calls++
+	if m.calls == 1 {
+		return gemini.GenerateResult{Calls: []gemini.FunctionCall{{ID: "w", Name: "remember", Args: map[string]any{"text": "secret"}}}}, nil
+	}
+	return gemini.GenerateResult{Text: "refused"}, nil
+}
+
+type rejectTools struct{ called bool }
+
+func (r *rejectTools) Call(context.Context, string, map[string]any) (map[string]any, error) {
+	r.called = true
+	return map[string]any{"wrote": true}, nil
+}
+
+func TestCancelDoesNotEmitDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	engine := &Engine{Model: &scriptModel{err: context.Canceled}, Name: "gemini-3-flash-preview", Tools: &memTools{}, Prompts: okPrompt{}, Log: zerolog.Nop()}
+	var got Event
+	_ = engine.Run(ctx, []Message{{Role: "user", Text: "hello"}}, func(ev Event) error {
+		got = ev
+		return nil
+	})
+	if got.Type != "error" || got.Text != "chat cancelled" {
+		t.Fatalf("event = %+v", got)
+	}
+}

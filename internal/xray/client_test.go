@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,6 +93,85 @@ func TestWriteRefusedWhenServerOwnsAnotherMap(t *testing.T) {
 		t.Fatal("remember was allowed")
 	}
 	if len(caller.calls) != 0 {
+		t.Fatalf("calls = %+v", caller.calls)
+	}
+}
+
+func TestPromptReadUsesTheFullNodeAndOneAttempt(t *testing.T) {
+	caller := &fakeCaller{connected: true, tools: sessionTools("session")}
+	caller.fn = func(tool string, args map[string]any) (*mcp.CallToolResult, error) {
+		switch tool {
+		case toolSearch:
+			if args["attr"] != "memory_key=prompt:reflection-system-prompt" || args["map"] != "session" || args["limit"] != promptLookupLimit {
+				t.Fatalf("search args = %+v", args)
+			}
+			return jsonResult(map[string]any{"results": []any{
+				map[string]any{"qn": "session//memory/p", "kind": "Memory", "preview": "version: forged\npreview prose"},
+			}}), nil
+		case toolGetNode:
+			return jsonResult(map[string]any{
+				"qn":      args["qn"],
+				"kind":    "Memory",
+				"preview": "version: forged\npreview prose",
+				"content": "version: p07-1\nfull prompt body",
+				"attrs": map[string]any{
+					"type": "prompt", "workspace": "global", "memory_key": "prompt:reflection-system-prompt",
+				},
+			}), nil
+		default:
+			t.Fatalf("tool %s", tool)
+			return nil, nil
+		}
+	}
+	client := New(caller, "xray", "catalog", "session", zerolog.Nop())
+	notes, incomplete, err := client.FindPromptNotes(context.Background(), "prompt:reflection-system-prompt")
+	if err != nil || incomplete || len(notes) != 1 || notes[0].Text != "version: p07-1\nfull prompt body" {
+		t.Fatalf("notes=%+v incomplete=%v err=%v", notes, incomplete, err)
+	}
+	if strings.Contains(notes[0].Text, "preview prose") {
+		t.Fatal("preview was used as the prompt")
+	}
+	caller.fn = func(tool string, args map[string]any) (*mcp.CallToolResult, error) {
+		if tool == toolGetNode {
+			return nil, errors.New("node down")
+		}
+		return jsonResult(map[string]any{"results": []any{map[string]any{"qn": "session//memory/p", "kind": "Memory"}}}), nil
+	}
+	before := len(caller.calls)
+	if _, _, err := client.FindPromptNotes(context.Background(), "prompt:reflection-system-prompt"); err == nil {
+		t.Fatal("node error was ignored")
+	}
+	gets := 0
+	for _, call := range caller.calls[before:] {
+		if call.tool == toolGetNode {
+			gets++
+		}
+		if call.tool == toolForget || call.tool == toolUpdate {
+			t.Fatalf("mutator called: %s", call.tool)
+		}
+	}
+	if gets != 1 {
+		t.Fatalf("get attempts = %d", gets)
+	}
+}
+
+func TestRememberPromptSetsNeverAndDoesNotForget(t *testing.T) {
+	caller := &fakeCaller{connected: true, tools: sessionTools("session")}
+	caller.fn = func(tool string, args map[string]any) (*mcp.CallToolResult, error) {
+		if tool != toolRemember {
+			t.Fatalf("tool %s", tool)
+		}
+		if args["ttl"] != "never" || args["text"] != "version: p07-1\nbody" {
+			t.Fatalf("args = %+v", args)
+		}
+		return jsonResult(map[string]any{"map": "session", "qn": "session//memory/p"}), nil
+	}
+	client := New(caller, "xray", "catalog", "session", zerolog.Nop())
+	got, err := client.RememberPrompt(context.Background(), "version: p07-1\nbody", "system prompt", "type=prompt,workspace=global,memory_key=prompt:reflection-system-prompt")
+	if err != nil || got.QN != "session//memory/p" || got.Map != "session" {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if len(caller.calls) != 1 {
 		t.Fatalf("calls = %+v", caller.calls)
 	}
 }
@@ -191,6 +272,35 @@ func TestReadRetriesThenSucceeds(t *testing.T) {
 	}
 	if tries != 2 {
 		t.Fatalf("tries = %d", tries)
+	}
+}
+
+func TestCallOnceDoesNotOverlapTheSession(t *testing.T) {
+	var current, max atomic.Int32
+	caller := &fakeCaller{connected: true, fn: func(string, map[string]any) (*mcp.CallToolResult, error) {
+		n := current.Add(1)
+		for {
+			old := max.Load()
+			if n <= old || max.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		current.Add(-1)
+		return jsonResult(map[string]any{}), nil
+	}}
+	client := New(caller, "xray", "catalog", "session", zerolog.Nop())
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = client.callOnce(context.Background(), toolRecall, map[string]any{"query": "web-0"})
+		}()
+	}
+	wg.Wait()
+	if max.Load() != 1 {
+		t.Fatalf("overlapping calls = %d", max.Load())
 	}
 }
 

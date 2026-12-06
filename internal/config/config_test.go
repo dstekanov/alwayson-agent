@@ -214,6 +214,32 @@ func TestThresholdBounds(t *testing.T) {
 	}
 }
 
+func TestReflectionFlagsStayOffAndSeparate(t *testing.T) {
+	cfg := Default()
+	if cfg.Reflection || cfg.ReflectionModel != "gemini-3.8-flash" || cfg.ReflectionInterval != 3*time.Hour || cfg.ReflectionCheckInterval != 10*time.Minute || cfg.ReflectionMinEarlyGap != 30*time.Minute || cfg.ReflectionStaleAfter != 6*time.Hour || cfg.ReflectionTimeout != 5*time.Minute || cfg.ReflectionCallTimeout != 2*time.Minute || cfg.ReflectionStartDelay != time.Minute || cfg.ReflectionPromptKey != "reflection-system-prompt" || cfg.ReflectionPromptSeed != "" || cfg.ReflectionPromptTTL != 5*time.Minute {
+		t.Fatalf("defaults = %+v", cfg)
+	}
+	if cfg.ReflectionMaxRequests != 11 || cfg.ReflectionMaxInputTokens != 32000 || cfg.ReflectionMaxOutputTokens != 8000 || cfg.ReflectionMaxCost != 0.05 {
+		t.Fatalf("budget = %+v", cfg)
+	}
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfg.AddFlags(fs)
+	if err := fs.Parse([]string{"--reflection", "--reflection-model=gemini-3.8-flash", "--reflection-max-cost=0.01"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Reflection || cfg.Gemini || cfg.ReflectionMaxCost != 0.01 || cfg.DecisionModel != "gemini-decision-1" {
+		t.Fatalf("parsed = %+v", cfg)
+	}
+	bad := Default()
+	bad.ReflectionTimeout = -time.Second
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "reflection-timeout") {
+		t.Fatalf("timeout error = %v", err)
+	}
+}
+
 func TestDecisionFlags(t *testing.T) {
 	cfg := Default()
 	if cfg.Gemini || cfg.GeminiAuth != "apikey" || cfg.DecisionModel != "gemini-decision-1" || !cfg.DecisionsSeverity || cfg.DecisionTimeout != 20*time.Second {

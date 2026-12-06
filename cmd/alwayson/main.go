@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,9 +17,12 @@ import (
 	"sync"
 
 	"github.com/rs/zerolog"
+	"google.golang.org/genai"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/dstekanov/alwayson-learn/internal/analyzer"
+	"github.com/dstekanov/alwayson-learn/internal/catalog"
+	"github.com/dstekanov/alwayson-learn/internal/chat"
 	"github.com/dstekanov/alwayson-learn/internal/config"
 	"github.com/dstekanov/alwayson-learn/internal/controller"
 	"github.com/dstekanov/alwayson-learn/internal/gemini"
@@ -28,6 +32,9 @@ import (
 	mcpclient "github.com/dstekanov/alwayson-learn/internal/mcp/client"
 	mcpserver "github.com/dstekanov/alwayson-learn/internal/mcp/server"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/prompt"
+	"github.com/dstekanov/alwayson-learn/internal/reflection"
+	"github.com/dstekanov/alwayson-learn/internal/ui"
 	"github.com/dstekanov/alwayson-learn/internal/version"
 	"github.com/dstekanov/alwayson-learn/internal/xray"
 )
@@ -113,6 +120,16 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 		fmt.Fprintf(stderr, "alwayson: %v\n", err)
 		return 1
 	}
+	catStore := catalog.NewStore()
+	if cfg.CatalogFile != "" {
+		nodes, err := catalog.LoadFile(cfg.CatalogFile, cfg.XRayMap)
+		if err != nil {
+			fmt.Fprintf(stderr, "alwayson: %v\n", err)
+			return 1
+		}
+		catStore.Replace(catalog.Snapshot{Source: "file", Map: cfg.XRayMap, Nodes: nodes})
+		log.Info().Str("component", "catalog").Str("source", "file").Str("map", cfg.XRayMap).Int("nodes", len(nodes)).Msg("catalog loaded")
+	}
 
 	client, cluster, err := connect(kube.Options{
 		Kubeconfig: cfg.Kubeconfig,
@@ -126,19 +143,16 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 	issues := issue.NewStore()
 	eventLog := observe.NewEventLog(0)
 	services := observe.NewServiceCache(0)
+	health := reflection.NewHealthStore()
 	var mcpSrv *mcpserver.Server
 	if cfg.MCPListen != "" {
 		mcpSrv = mcpserver.New(cfg.MCPListen, version.Current(), log, mcpserver.Sources{
 			Issues:   issues,
 			Events:   eventLog,
 			Services: services,
+			Catalog:  catStore,
+			Health:   health,
 		})
-		if err := mcpSrv.Start(ctx); err != nil {
-			log.Error().Str("err", err.Error()).Msg("mcp listen failed")
-			fmt.Fprintf(stderr, "alwayson: %s\n", err.Error())
-			return 1
-		}
-		defer mcpSrv.Wait()
 	}
 
 	ns := cfg.Namespace
@@ -150,6 +164,73 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 	serverNames := make([]string, len(cfg.MCPServers))
 	for i, server := range cfg.MCPServers {
 		serverNames[i] = server.Name
+	}
+	specs := mcpSpecs(cfg)
+	var sessions *mcpclient.Manager
+	if len(specs) > 0 {
+		sessions = mcpclient.Dial(ctx, specs, log, mcpclient.Options{Timeout: cfg.EffectiveMCPTimeout()})
+	}
+	workspace := cfg.Workspace
+	if strings.TrimSpace(workspace) == "" {
+		workspace = cluster.Context
+	}
+	var pipeline *analyzer.Analyzer
+	defer func() {
+		if pipeline != nil {
+			pipeline.Wait()
+		}
+		if sessions != nil {
+			if err := sessions.Close(); err != nil {
+				log.Warn().Str("err", err.Error()).Msg("mcp client close")
+			}
+		}
+	}()
+	var xrayClient *xray.Client
+	if cfg.XRayEnabled() {
+		decisions, decider, reason := prepareDecider(cfg, log)
+		var err error
+		xrayClient = xray.New(sessions, cfg.XRayServer, cfg.XRayMap, cfg.XRayMemoryMap, log)
+		pipeline, err = analyzer.New(analyzer.Options{
+			Client:          xrayClient,
+			Store:           issues,
+			Events:          eventLog,
+			Services:        services,
+			Workspace:       workspace,
+			Cluster:         cluster.Server,
+			Warning:         cfg.ThresholdWarning,
+			Critical:        cfg.ThresholdCritical,
+			Decider:         decider,
+			Decisions:       decisions,
+			DisabledReason:  reason,
+			DecisionTimeout: cfg.EffectiveDecisionTimeout(),
+		}, log)
+		if err != nil {
+			fmt.Fprintf(stderr, "alwayson: %v\n", err)
+			return 1
+		}
+		pipeline.Start(ctx)
+		prepareReflection(ctx, cfg, log, health, xrayClient, issues, eventLog, services, catStore, workspace, cluster.Server)
+		log.Info().
+			Str("xrayServer", cfg.XRayServer).
+			Str("xrayMap", cfg.XRayMap).
+			Str("xrayMemoryMap", cfg.XRayMemoryMap).
+			Str("workspace", workspace).
+			Str("cluster", cluster.Server).
+			Str("process", pipeline.Process()).
+			Float64("thresholdWarning", cfg.ThresholdWarning).
+			Float64("thresholdCritical", cfg.ThresholdCritical).
+			Bool("decisions", decisions).
+			Str("decisionFallback", reason).
+			Msg("event analyzer started")
+	}
+	if mcpSrv != nil {
+		prepareSurface(ctx, cfg, log, mcpSrv, catStore, issues, eventLog, xrayClient, workspace)
+		if err := mcpSrv.Start(ctx); err != nil {
+			log.Error().Str("err", err.Error()).Msg("mcp listen failed")
+			fmt.Fprintf(stderr, "alwayson: %s\n", err.Error())
+			return 1
+		}
+		defer mcpSrv.Wait()
 	}
 	listenAddr := ""
 	if mcpSrv != nil {
@@ -174,63 +255,12 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 		Str("geminiAuth", cfg.GeminiAuth).
 		Bool("decisionsSeverity", cfg.DecisionsSeverity).
 		Dur("decisionTimeout", cfg.EffectiveDecisionTimeout()).
+		Bool("reflection", cfg.Reflection).
+		Str("reflectionModel", cfg.ReflectionModel).
+		Bool("ui", cfg.UI && mcpSrv != nil).
+		Str("chatModel", cfg.ChatModel).
+		Str("voiceModel", cfg.VoiceModel).
 		Msg("connected to cluster")
-
-	specs := mcpSpecs(cfg)
-	var sessions *mcpclient.Manager
-	if len(specs) > 0 {
-		sessions = mcpclient.Dial(ctx, specs, log, mcpclient.Options{Timeout: cfg.EffectiveMCPTimeout()})
-	}
-	workspace := cfg.Workspace
-	if strings.TrimSpace(workspace) == "" {
-		workspace = cluster.Context
-	}
-	var pipeline *analyzer.Analyzer
-	defer func() {
-		if pipeline != nil {
-			pipeline.Wait()
-		}
-		if sessions != nil {
-			if err := sessions.Close(); err != nil {
-				log.Warn().Str("err", err.Error()).Msg("mcp client close")
-			}
-		}
-	}()
-	if cfg.XRayEnabled() {
-		decisions, decider, reason := prepareDecider(cfg, log)
-		var err error
-		pipeline, err = analyzer.New(analyzer.Options{
-			Client:          xray.New(sessions, cfg.XRayServer, cfg.XRayMap, cfg.XRayMemoryMap, log),
-			Store:           issues,
-			Events:          eventLog,
-			Services:        services,
-			Workspace:       workspace,
-			Cluster:         cluster.Server,
-			Warning:         cfg.ThresholdWarning,
-			Critical:        cfg.ThresholdCritical,
-			Decider:         decider,
-			Decisions:       decisions,
-			DisabledReason:  reason,
-			DecisionTimeout: cfg.EffectiveDecisionTimeout(),
-		}, log)
-		if err != nil {
-			fmt.Fprintf(stderr, "alwayson: %v\n", err)
-			return 1
-		}
-		pipeline.Start(ctx)
-		log.Info().
-			Str("xrayServer", cfg.XRayServer).
-			Str("xrayMap", cfg.XRayMap).
-			Str("xrayMemoryMap", cfg.XRayMemoryMap).
-			Str("workspace", workspace).
-			Str("cluster", cluster.Server).
-			Str("process", pipeline.Process()).
-			Float64("thresholdWarning", cfg.ThresholdWarning).
-			Float64("thresholdCritical", cfg.ThresholdCritical).
-			Bool("decisions", decisions).
-			Str("decisionFallback", reason).
-			Msg("event analyzer started")
-	}
 	var probeWG sync.WaitGroup
 	if cfg.MCPProbe {
 		probeWG.Add(1)
@@ -270,6 +300,242 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 // have both been selected. Tests replace it so the real environment is not read.
 var lookupGeminiKey = func() string {
 	return strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+}
+
+// lookupReflectionKey reads GEMINI_API_KEY only after --reflection is selected.
+// It is separate from the decision lookup. Tests replace it.
+var lookupReflectionKey = func() string {
+	return strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+}
+
+// lookupChatKey reads GEMINI_API_KEY only when chat or voice is enabled.
+// It does not enable the decision client.
+var lookupChatKey = func() string {
+	return strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+}
+
+func prepareSurface(ctx context.Context, cfg config.Config, log zerolog.Logger, srv *mcpserver.Server, catStore *catalog.Store, issues *issue.Store, events *observe.EventLog, client *xray.Client, workspace string) {
+	if srv == nil || !cfg.UI {
+		return
+	}
+	var refresh func(context.Context) error
+	if client != nil {
+		refresh = func(ctx context.Context) error {
+			found, err := client.ListCatalog(ctx, 100)
+			if err != nil {
+				return err
+			}
+			if len(found) == 0 {
+				return errors.New("x-ray catalog page was empty")
+			}
+			catStore.Replace(catalog.Snapshot{Source: "xray", Map: cfg.XRayMap, Nodes: nodesFromXRay(found)})
+			log.Info().Str("component", "catalog").Str("source", "xray").Int("nodes", len(found)).Msg("catalog refreshed")
+			return nil
+		}
+	}
+	var engine *chat.Engine
+	var dial ui.LiveDialer
+	if cfg.Chat || cfg.Voice {
+		var gen *gemini.Generator
+		if key := lookupChatKey(); key == "" {
+			log.Warn().Str("component", "chat").Msg("chat model unavailable")
+		} else if created, err := gemini.NewGenerator(key, log); err != nil {
+			log.Warn().Str("component", "chat").Msg("chat model unavailable")
+		} else {
+			gen = created.WithComponent("gemini-chat")
+		}
+		var loader *prompt.Loader
+		if client != nil {
+			loader = prompt.New(prompt.Options{
+				Store: prompt.XRay{Client: client},
+				Map:   cfg.XRayMemoryMap,
+				Key:   cfg.ChatPromptKey,
+				TTL:   cfg.ChatPromptTTL,
+				Log:   log,
+				Match: prompt.MatchChat,
+			})
+			if cfg.ChatPromptSeed != "" {
+				seedChatPrompt(ctx, loader, cfg.ChatPromptSeed, log)
+			}
+		}
+		if cfg.Chat && gen != nil && loader != nil {
+			engine = &chat.Engine{Model: gen, Name: cfg.ChatModel, Tools: srv, Prompts: loader, Log: log}
+		}
+		if cfg.Voice && gen != nil && engine != nil {
+			modelName := cfg.VoiceModel
+			dial = func(ctx context.Context, liveCfg *genai.LiveConnectConfig) (ui.LiveSession, error) {
+				return gen.ConnectLive(ctx, modelName, liveCfg)
+			}
+		}
+	}
+	ui.Register(srv.Mux(), ui.Options{
+		Tools:       srv,
+		Catalog:     catStore,
+		Issues:      issues,
+		Events:      events,
+		Refresh:     refresh,
+		CatalogTTL:  cfg.CatalogTTL,
+		Chat:        engine,
+		ChatModel:   cfg.ChatModel,
+		ChatTimeout: cfg.ChatTimeout,
+		Live:        dial,
+		VoiceModel:  cfg.VoiceModel,
+		Workspace:   workspace,
+		Version:     version.Current().Version,
+		Log:         log,
+	})
+	log.Info().Str("component", "ui").Bool("chat", engine != nil).Bool("voice", dial != nil).Str("chatModel", cfg.ChatModel).Str("voiceModel", cfg.VoiceModel).Msg("ui routes registered")
+}
+
+func seedChatPrompt(ctx context.Context, loader *prompt.Loader, path string, log zerolog.Logger) prompt.SeedResult {
+	deadline := time.Now().Add(30 * time.Second)
+	var result prompt.SeedResult
+	var err error
+	for {
+		result, err = loader.Seed(ctx, path)
+		if err == nil || ctx.Err() != nil || !errors.Is(err, mcpclient.ErrNotConnected) || time.Now().After(deadline) {
+			break
+		}
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			err = ctx.Err()
+		case <-timer.C:
+		}
+		if err != nil && ctx.Err() != nil {
+			break
+		}
+	}
+	event := log.Info()
+	if err != nil {
+		event = log.Warn().Str("err", err.Error())
+	}
+	event.Str("component", "chat").
+		Bool("wrote", result.Wrote).
+		Str("prompt_status", string(result.Loaded.Status)).
+		Str("prompt_version", result.Loaded.Version).
+		Str("prompt_hash", result.Loaded.Hash).
+		Str("prompt_source", result.Loaded.Source).
+		Str("file", path).
+		Msg("chat prompt seed")
+	return result
+}
+
+func nodesFromXRay(services []xray.Service) []catalog.Node {
+	out := make([]catalog.Node, 0, len(services))
+	for _, svc := range services {
+		identity := svc.QN
+		if identity == "" {
+			identity = svc.Name
+		}
+		out = append(out, catalog.Node{
+			Identity: identity, Name: svc.Name, QN: svc.QN, Namespace: svc.Namespace,
+			Team: svc.Team, Domain: svc.Domain, Tier: svc.Tier, TierKnown: svc.TierKnown,
+			Blast: svc.Blast, BlastKnown: svc.BlastKnown,
+			Calls: append([]string(nil), svc.Calls...), CalledBy: append([]string(nil), svc.CalledBy...),
+		})
+	}
+	return out
+}
+
+func prepareReflection(ctx context.Context, cfg config.Config, log zerolog.Logger, health *reflection.HealthStore, client *xray.Client, issues *issue.Store, events *observe.EventLog, services *observe.ServiceCache, cat *catalog.Store, workspace, cluster string) {
+	if !cfg.Reflection {
+		return
+	}
+	if !cfg.XRayEnabled() {
+		log.Warn().Str("component", "reflection").Msg("reflection needs the x-ray pipeline")
+		return
+	}
+	loader := prompt.New(prompt.Options{
+		Store: prompt.XRay{Client: client},
+		Map:   cfg.XRayMemoryMap,
+		Key:   cfg.ReflectionPromptKey,
+		TTL:   cfg.ReflectionPromptTTL,
+		Log:   log,
+	})
+	var seeded prompt.SeedResult
+	if cfg.ReflectionPromptSeed != "" {
+		seeded = seedReflectionPrompt(ctx, loader, cfg.ReflectionPromptSeed, log)
+	}
+	var model reflection.Model
+	key := lookupReflectionKey()
+	if key == "" {
+		log.Warn().Str("component", "reflection").Msg("reflection model unavailable")
+	} else if gen, err := gemini.NewGenerator(key, log); err != nil {
+		log.Warn().Str("component", "reflection").Msg("reflection model unavailable")
+	} else {
+		model = reflection.GeminiModel{Gen: gen}
+	}
+	runner := reflection.New(reflection.Config{
+		Model:           cfg.ReflectionModel,
+		Workspace:       workspace,
+		Cluster:         cluster,
+		MemoryMap:       cfg.XRayMemoryMap,
+		Interval:        cfg.ReflectionInterval,
+		CheckInterval:   cfg.ReflectionCheckInterval,
+		MinEarlyGap:     cfg.ReflectionMinEarlyGap,
+		StaleAfter:      cfg.ReflectionStaleAfter,
+		PassTimeout:     cfg.ReflectionTimeout,
+		CallTimeout:     cfg.ReflectionCallTimeout,
+		StartDelay:      cfg.ReflectionStartDelay,
+		MaxRequests:     cfg.ReflectionMaxRequests,
+		MaxInputTokens:  cfg.ReflectionMaxInputTokens,
+		MaxOutputTokens: cfg.ReflectionMaxOutputTokens,
+		MaxCostUSD:      cfg.ReflectionMaxCost,
+		Prompts:         loader,
+	}, reflection.Deps{
+		Model: model, Memory: client, Issues: issues, Events: events, Services: services, Catalog: cat, Health: health,
+	}, log)
+	runner.Start(ctx)
+	log.Info().
+		Str("component", "reflection").
+		Str("workspace", workspace).
+		Str("model", cfg.ReflectionModel).
+		Str("prompt_key", prompt.MemoryKey(cfg.ReflectionPromptKey)).
+		Str("prompt_status", string(seeded.Loaded.Status)).
+		Str("prompt_version", seeded.Loaded.Version).
+		Str("prompt_hash", seeded.Loaded.Hash).
+		Str("prompt_source", seeded.Loaded.Source).
+		Bool("prompt_seeded", seeded.Wrote).
+		Msg("reflection scheduled")
+}
+
+// seedReflectionPrompt writes the approved file only after a confirmed miss.
+// A disconnected X-Ray session is waited out. A failed write is not retried.
+func seedReflectionPrompt(ctx context.Context, loader *prompt.Loader, path string, log zerolog.Logger) prompt.SeedResult {
+	deadline := time.Now().Add(30 * time.Second)
+	var result prompt.SeedResult
+	var err error
+	for {
+		result, err = loader.Seed(ctx, path)
+		if err == nil || ctx.Err() != nil || !errors.Is(err, mcpclient.ErrNotConnected) || time.Now().After(deadline) {
+			break
+		}
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			err = ctx.Err()
+		case <-timer.C:
+		}
+		if err != nil && ctx.Err() != nil {
+			break
+		}
+	}
+	event := log.Info()
+	if err != nil {
+		event = log.Warn().Str("err", err.Error())
+	}
+	event.Str("component", "reflection").
+		Bool("wrote", result.Wrote).
+		Str("prompt_status", string(result.Loaded.Status)).
+		Str("prompt_version", result.Loaded.Version).
+		Str("prompt_hash", result.Loaded.Hash).
+		Str("prompt_source", result.Loaded.Source).
+		Str("file", path).
+		Msg("reflection prompt seed")
+	return result
 }
 
 func prepareDecider(cfg config.Config, log zerolog.Logger) (bool, analyzer.Decider, string) {
@@ -315,8 +581,8 @@ func mcpSpecs(cfg config.Config) []mcpclient.ServerSpec {
 }
 
 // runProbe dials the listener this process just bound. It records the protocol
-// version the session actually negotiated, calls get_version and get_issues,
-// then calls get_health, which this server does not expose.
+// version the session actually negotiated, calls get_version, get_issues, and
+// get_health, then calls get_usage, which this server does not expose.
 func runProbe(ctx context.Context, srv *mcpserver.Server, timeout time.Duration, log zerolog.Logger) {
 	if srv == nil || srv.URL() == "" || ctx.Err() != nil {
 		return
@@ -367,10 +633,34 @@ func runProbe(ctx context.Context, srv *mcpserver.Server, timeout time.Duration,
 	} else {
 		plog.Info().Str("tool", "get_issues").Msg("mcp probe get_issues")
 	}
-	_, err = probe.CallTool(pctx, "probe", "get_health", map[string]any{})
+	healthRes, err := probe.CallTool(pctx, "probe", "get_health", map[string]any{})
+	if err != nil {
+		plog.Warn().Str("tool", "get_health").Str("err", err.Error()).Msg("mcp probe call failed")
+	} else {
+		status := healthStatus(healthRes.StructuredContent)
+		plog.Info().Str("tool", "get_health").Str("status", status).Msg("mcp probe get_health")
+	}
+	_, err = probe.CallTool(pctx, "probe", "get_usage", map[string]any{})
 	if err == nil {
-		plog.Error().Str("tool", "get_health").Msg("mcp probe expected the call to fail")
+		plog.Error().Str("tool", "get_usage").Msg("mcp probe expected the call to fail")
 		return
 	}
-	plog.Warn().Str("tool", "get_health").Str("err", err.Error()).Msg("mcp probe call failed")
+	plog.Warn().Str("tool", "get_usage").Str("err", err.Error()).Msg("mcp probe call failed")
+}
+
+func healthStatus(structured any) string {
+	if structured == nil {
+		return ""
+	}
+	raw, err := json.Marshal(structured)
+	if err != nil {
+		return ""
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return ""
+	}
+	return body.Status
 }

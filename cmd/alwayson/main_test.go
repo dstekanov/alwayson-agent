@@ -302,7 +302,10 @@ func TestProbeListsAndCallsLocalServer(t *testing.T) {
 	if !strings.Contains(stderr.String(), "mcp probe get_issues") {
 		t.Fatalf("get_issues probe missing: %s", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "get_health") {
+	if !strings.Contains(stderr.String(), "mcp probe get_health") || !strings.Contains(stderr.String(), `"status":"unavailable"`) {
+		t.Fatalf("get_health probe missing: %s", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "get_usage") {
 		t.Fatalf("unknown tool probe missing: %s", stderr.String())
 	}
 	cancel()
@@ -357,6 +360,68 @@ func TestGeminiADCDoesNotReadTheAPIKey(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "generativelanguage.googleapis.com") {
 		t.Fatalf("adc mode dialed the developer API: %s", stderr.String())
+	}
+}
+
+func TestReflectionDoesNotReadTheDecisionKey(t *testing.T) {
+	decisionReads := 0
+	reflectionReads := 0
+	prevDecision := lookupGeminiKey
+	prevReflection := lookupReflectionKey
+	lookupGeminiKey = func() string {
+		decisionReads++
+		return ""
+	}
+	lookupReflectionKey = func() string {
+		reflectionReads++
+		return ""
+	}
+	t.Cleanup(func() {
+		lookupGeminiKey = prevDecision
+		lookupReflectionKey = prevReflection
+	})
+	stderr := &lockedBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	code := runUntilCancel(t, ctx, cancel, []string{
+		"--mcp-server=xray=http://127.0.0.1:1/mcp",
+		"--reflection",
+		"--log-format=json",
+	}, stderr, fakeConnect("kind-alwayson-learn"))
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, stderr.String())
+	}
+	if decisionReads != 0 || reflectionReads != 1 {
+		t.Fatalf("decision reads=%d reflection reads=%d", decisionReads, reflectionReads)
+	}
+	if strings.Contains(stderr.String(), "generativelanguage.googleapis.com") {
+		t.Fatalf("reflection dialed Gemini: %s", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "reflection model unavailable") {
+		t.Fatalf("stderr %s", stderr.String())
+	}
+}
+
+func TestGeminiDoesNotReadTheReflectionKey(t *testing.T) {
+	prevDecision := lookupGeminiKey
+	prev := lookupReflectionKey
+	lookupGeminiKey = func() string { return "" }
+	lookupReflectionKey = func() string {
+		t.Fatal("decision startup read the reflection key")
+		return ""
+	}
+	t.Cleanup(func() {
+		lookupGeminiKey = prevDecision
+		lookupReflectionKey = prev
+	})
+	stderr := &lockedBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	code := runUntilCancel(t, ctx, cancel, []string{
+		"--mcp-server=xray=http://127.0.0.1:1/mcp",
+		"--gemini",
+		"--log-format=json",
+	}, stderr, fakeConnect("kind-alwayson-learn"))
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, stderr.String())
 	}
 }
 

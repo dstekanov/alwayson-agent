@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -66,6 +67,9 @@ type Client struct {
 	tools      map[string]string
 	ownedMap   string
 	discovered bool
+	// mu keeps two callers from using the one MCP session at the same time.
+	// The analyzer worker and a reflection pass share this client.
+	mu sync.Mutex
 }
 
 // New builds a client. catalog is --xray-map. memory is --xray-memory-map.
@@ -95,6 +99,8 @@ func (c *Client) Discover(ctx context.Context) error {
 	if c == nil || c.caller == nil {
 		return errors.New("x-ray client is not configured")
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.discovered {
 		return c.discoveryError()
 	}
@@ -124,7 +130,12 @@ func (c *Client) Discover(ctx context.Context) error {
 // Discovery has to have succeeded. A missing tool or a memory map other
 // than the configured session map refuses the write.
 func (c *Client) WriteAllowed() error {
-	if c == nil || !c.discovered {
+	if c == nil {
+		return errors.New("x-ray tools are not discovered")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.discovered {
 		return errors.New("x-ray tools are not discovered")
 	}
 	return c.discoveryError()
@@ -164,6 +175,8 @@ type Service struct {
 	Name       string
 	QN         string
 	Kind       string
+	Namespace  string
+	Domain     string
 	Tier       int
 	TierKnown  bool
 	Team       string
@@ -336,6 +349,141 @@ func (c *Client) RememberOnce(ctx context.Context, text, title, attrs string) (R
 	return got, nil
 }
 
+// promptLookupLimit is the search page used to prove a prompt key is absent.
+// A full page does not prove absence.
+const promptLookupLimit = 20
+
+// FindPromptNotes reads notes for one exact memory_key. Each hit contributes
+// only a qn. The note text is the get_graph_node body, one attempt, with no
+// retry. incomplete is true when the search page is full. forget and
+// update_code_graph are not called.
+func (c *Client) FindPromptNotes(ctx context.Context, memoryKey string) ([]Note, bool, error) {
+	if c == nil {
+		return nil, false, errors.New("x-ray client is not configured")
+	}
+	memoryKey = strings.TrimSpace(memoryKey)
+	if memoryKey == "" {
+		return nil, false, errors.New("prompt memory key is empty")
+	}
+	if err := c.Discover(ctx); err != nil {
+		return nil, false, err
+	}
+	body, err := c.callOnce(ctx, toolSearch, map[string]any{
+		"query": memoryKey,
+		"map":   c.memory,
+		"kind":  "Memory",
+		"attr":  "memory_key=" + memoryKey,
+		"limit": promptLookupLimit,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	hits := hitsFrom(body)
+	incomplete := len(hits) >= promptLookupLimit
+	out := make([]Note, 0, len(hits))
+	for _, hit := range hits {
+		if hit.QN == "" || !strings.HasPrefix(hit.QN, c.memory+"//") {
+			continue
+		}
+		if hit.Kind != "" && !strings.EqualFold(hit.Kind, "Memory") {
+			continue
+		}
+		node, nerr := c.callOnce(ctx, toolGetNode, map[string]any{"qn": hit.QN})
+		if nerr != nil {
+			return nil, incomplete, nerr
+		}
+		out = append(out, noteFromFullNode(node))
+	}
+	return out, incomplete, nil
+}
+
+// RememberPrompt writes one prompt note with ttl never. It does not look up
+// an existing note, does not retry, and does not forget. The caller confirms
+// absence before calling it.
+func (c *Client) RememberPrompt(ctx context.Context, text, title, attrs string) (Remembered, error) {
+	if strings.TrimSpace(text) == "" {
+		return Remembered{}, errors.New("prompt text is empty")
+	}
+	if err := c.Discover(ctx); err != nil {
+		return Remembered{}, err
+	}
+	if err := c.WriteAllowed(); err != nil {
+		return Remembered{}, err
+	}
+	args := map[string]any{"text": text, "ttl": "never"}
+	if title != "" {
+		args["title"] = title
+	}
+	if attrs != "" {
+		args["attrs"] = attrs
+	}
+	body, err := c.callOnce(ctx, toolRemember, args)
+	if err != nil {
+		return Remembered{}, err
+	}
+	got := Remembered{
+		Map:     stringField(body, "map"),
+		QN:      stringField(body, "qn"),
+		Expires: stringField(body, "expires"),
+	}
+	if got.Map != c.memory {
+		return got, fmt.Errorf("remember wrote map %q, want %q", got.Map, c.memory)
+	}
+	return got, nil
+}
+
+// SearchMemory reads the configured memory map once per call.
+// limit is clamped to 1..8. Each hit is one get_graph_node, and each RPC
+// takes the session lock on its own. A hit outside the memory map is omitted.
+// The note text is returned for the caller to project; this method does not
+// decide which text is trusted.
+func (c *Client) SearchMemory(ctx context.Context, query, attr string, limit int) ([]Note, error) {
+	if c == nil {
+		return nil, errors.New("x-ray client is not configured")
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, errors.New("search query is required")
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 8 {
+		limit = 8
+	}
+	if err := c.Discover(ctx); err != nil {
+		return nil, err
+	}
+	args := map[string]any{
+		"query": query,
+		"map":   c.memory,
+		"kind":  "Memory",
+		"limit": limit,
+	}
+	if strings.TrimSpace(attr) != "" {
+		args["attr"] = attr
+	}
+	body, err := c.callOnce(ctx, toolSearch, args)
+	if err != nil {
+		return nil, err
+	}
+	var out []Note
+	for _, hit := range hitsFrom(body) {
+		if len(out) >= limit {
+			break
+		}
+		if !strings.HasPrefix(hit.QN, c.memory+"//") {
+			continue
+		}
+		node, nerr := c.callOnce(ctx, toolGetNode, map[string]any{"qn": hit.QN})
+		if nerr != nil {
+			return nil, nerr
+		}
+		out = append(out, noteFromNode(node))
+	}
+	return out, nil
+}
+
 // Recall reads session notes. An empty query lists the newest. A query ranks
 // them. recall does not take a map; the server reads its own memory map.
 func (c *Client) Recall(ctx context.Context, query string, limit int) ([]Note, error) {
@@ -351,6 +499,49 @@ func (c *Client) Recall(ctx context.Context, query string, limit int) ([]Note, e
 		return nil, err
 	}
 	return notesFrom(body), nil
+}
+
+// ListCatalog reads service nodes from the catalog map. Each hit is one
+// exact get_graph_node. The page stops at 100. forget and update_code_graph
+// are not called.
+func (c *Client) ListCatalog(ctx context.Context, limit int) ([]Service, error) {
+	if c == nil {
+		return nil, errors.New("x-ray client is not configured")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	if err := c.Discover(ctx); err != nil {
+		return nil, err
+	}
+	body, err := c.callOnce(ctx, toolSearch, map[string]any{
+		"query": "service",
+		"map":   c.catalog,
+		"kind":  "Service",
+		"limit": limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []Service
+	for _, hit := range hitsFrom(body) {
+		if hit.QN == "" || !strings.HasPrefix(hit.QN, c.catalog+"//") {
+			continue
+		}
+		node, nerr := c.callOnce(ctx, toolGetNode, map[string]any{"qn": hit.QN})
+		if nerr != nil {
+			return out, nerr
+		}
+		svc, ok := catalogService(node)
+		if !ok {
+			continue
+		}
+		out = append(out, svc)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (c *Client) callRead(ctx context.Context, tool string, args map[string]any) (map[string]any, error) {
@@ -391,6 +582,8 @@ func (c *Client) callOnce(ctx context.Context, tool string, args map[string]any)
 	if c == nil || c.caller == nil {
 		return nil, errors.New("x-ray client is not configured")
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	res, err := c.caller.CallTool(ctx, c.server, tool, args)
 	if err != nil {
 		return nil, err

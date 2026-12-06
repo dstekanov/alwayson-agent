@@ -235,12 +235,12 @@ func TestApprovedStdioHelperListsAndCallsGetVersion(t *testing.T) {
 	for _, tool := range tools {
 		names[tool.Name] = true
 	}
-	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services"} {
+	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies"} {
 		if !names[name] {
 			t.Fatalf("tools = %+v", tools)
 		}
 	}
-	if len(tools) != 4 {
+	if len(tools) != 6 {
 		t.Fatalf("tools = %+v", tools)
 	}
 	got, err := mgr.GetVersion(ctx, "stdio")

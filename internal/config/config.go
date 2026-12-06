@@ -70,30 +70,84 @@ type Config struct {
 	DecisionsSeverity bool
 	// DecisionTimeout bounds one Decisions call. Zero uses 20s.
 	DecisionTimeout time.Duration
-	serverArgs      stringList
-	headerArgs      stringList
+	// Reflection enables the scheduled workspace review. Default false.
+	// It does not enable the decision client.
+	Reflection                bool
+	ReflectionModel           string
+	ReflectionInterval        time.Duration
+	ReflectionCheckInterval   time.Duration
+	ReflectionMinEarlyGap     time.Duration
+	ReflectionStaleAfter      time.Duration
+	ReflectionTimeout         time.Duration
+	ReflectionCallTimeout     time.Duration
+	ReflectionStartDelay      time.Duration
+	ReflectionPromptKey       string
+	ReflectionPromptSeed      string
+	ReflectionPromptTTL       time.Duration
+	ReflectionMaxRequests     int
+	ReflectionMaxInputTokens  int
+	ReflectionMaxOutputTokens int
+	ReflectionMaxCost         float64
+	// UI serves the embedded page on the MCP listener. Default true.
+	UI bool
+	// Chat and Voice are the read-only assistant. They do not enable --gemini.
+	Chat           bool
+	Voice          bool
+	ChatModel      string
+	VoiceModel     string
+	ChatTimeout    time.Duration
+	ChatPromptKey  string
+	ChatPromptSeed string
+	ChatPromptTTL  time.Duration
+	CatalogFile    string
+	CatalogTTL     time.Duration
+	serverArgs     stringList
+	headerArgs     stringList
 }
 
 // Default returns flag defaults. SkipInfo is on so Normal adds stay out of
 // the log while Warning adds are kept.
 func Default() Config {
 	return Config{
-		LogLevel:          "info",
-		LogFormat:         "console",
-		SkipInfo:          true,
-		Dedup:             true,
-		DedupWindow:       defaultDedupWindow,
-		DedupMaxKeys:      defaultDedupMaxKeys,
-		MCPTimeout:        defaultMCPTimeout,
-		XRayServer:        "xray",
-		XRayMap:           "catalog",
-		XRayMemoryMap:     "session",
-		ThresholdWarning:  0.2,
-		ThresholdCritical: 0.5,
-		GeminiAuth:        "apikey",
-		DecisionModel:     "gemini-decision-1",
-		DecisionsSeverity: true,
-		DecisionTimeout:   20 * time.Second,
+		LogLevel:                  "info",
+		LogFormat:                 "console",
+		SkipInfo:                  true,
+		Dedup:                     true,
+		DedupWindow:               defaultDedupWindow,
+		DedupMaxKeys:              defaultDedupMaxKeys,
+		MCPTimeout:                defaultMCPTimeout,
+		XRayServer:                "xray",
+		XRayMap:                   "catalog",
+		XRayMemoryMap:             "session",
+		ThresholdWarning:          0.2,
+		ThresholdCritical:         0.5,
+		GeminiAuth:                "apikey",
+		DecisionModel:             "gemini-decision-1",
+		DecisionsSeverity:         true,
+		DecisionTimeout:           20 * time.Second,
+		ReflectionModel:           "gemini-3.8-flash",
+		ReflectionInterval:        3 * time.Hour,
+		ReflectionCheckInterval:   10 * time.Minute,
+		ReflectionMinEarlyGap:     30 * time.Minute,
+		ReflectionStaleAfter:      6 * time.Hour,
+		ReflectionTimeout:         5 * time.Minute,
+		ReflectionCallTimeout:     2 * time.Minute,
+		ReflectionStartDelay:      time.Minute,
+		ReflectionPromptKey:       "reflection-system-prompt",
+		ReflectionPromptTTL:       5 * time.Minute,
+		ReflectionMaxRequests:     11,
+		ReflectionMaxInputTokens:  32000,
+		ReflectionMaxOutputTokens: 8000,
+		ReflectionMaxCost:         0.05,
+		UI:                        true,
+		Chat:                      true,
+		Voice:                     true,
+		ChatModel:                 "gemini-3-flash-preview",
+		VoiceModel:                "gemini-3.8-live",
+		ChatTimeout:               2 * time.Minute,
+		ChatPromptKey:             "chat-system-prompt",
+		ChatPromptTTL:             5 * time.Minute,
+		CatalogTTL:                5 * time.Minute,
 	}
 }
 
@@ -151,6 +205,60 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 		"Ask gemini-decision-1 to score a new issue. Default true. False keeps the starting severity. Requires --gemini.")
 	fs.DurationVar(&c.DecisionTimeout, "decision-timeout", c.DecisionTimeout,
 		"Timeout for one Decisions call. 0 uses 20s.")
+	fs.BoolVar(&c.Reflection, "reflection", c.Reflection,
+		"Run the scheduled reflection loop. Default false. Requires the x-ray pipeline. Does not enable --gemini.")
+	fs.StringVar(&c.ReflectionModel, "reflection-model", c.ReflectionModel,
+		"Model id for reflection GenerateContent calls. Default gemini-3.8-flash. The process does not discover or replace this id.")
+	fs.DurationVar(&c.ReflectionInterval, "reflection-interval", c.ReflectionInterval,
+		"Scheduled reflection interval when the workspace needs review. Default 3h. 0 uses the default.")
+	fs.DurationVar(&c.ReflectionCheckInterval, "reflection-check-interval", c.ReflectionCheckInterval,
+		"How often to compare the workspace fingerprint. Default 10m.")
+	fs.DurationVar(&c.ReflectionMinEarlyGap, "reflection-min-early-gap", c.ReflectionMinEarlyGap,
+		"Minimum gap before a fingerprint change starts a pass. Default 30m.")
+	fs.DurationVar(&c.ReflectionStaleAfter, "reflection-stale-after", c.ReflectionStaleAfter,
+		"Age after which a reflection summary is stale. Default 6h.")
+	fs.DurationVar(&c.ReflectionTimeout, "reflection-timeout", c.ReflectionTimeout,
+		"Timeout for one whole reflection pass. Default 5m.")
+	fs.DurationVar(&c.ReflectionCallTimeout, "reflection-call-timeout", c.ReflectionCallTimeout,
+		"Timeout for one reflection model call. Default 2m.")
+	fs.DurationVar(&c.ReflectionStartDelay, "reflection-start-delay", c.ReflectionStartDelay,
+		"Delay before the first reflection check. Default 1m.")
+	fs.StringVar(&c.ReflectionPromptKey, "reflection-prompt-key", c.ReflectionPromptKey,
+		"Name of the reflection system prompt in x-ray memory. The note memory_key is prompt:<name>. Default reflection-system-prompt.")
+	fs.StringVar(&c.ReflectionPromptSeed, "reflection-prompt-seed", c.ReflectionPromptSeed,
+		"Local approved file written once when the prompt note is absent. Example: docs/reflection-system-prompt.md.")
+	fs.DurationVar(&c.ReflectionPromptTTL, "reflection-prompt-ttl", c.ReflectionPromptTTL,
+		"How long a verified system prompt is cached. Default 5m. After it expires, a failed read fails the pass.")
+	fs.IntVar(&c.ReflectionMaxRequests, "reflection-max-requests", c.ReflectionMaxRequests,
+		"Maximum GenerateContent requests in one pass. A 429, 503, or 504 is retried once per turn when this cap and the token caps still have room. Default 11.")
+	fs.IntVar(&c.ReflectionMaxInputTokens, "reflection-max-input-tokens", c.ReflectionMaxInputTokens,
+		"Maximum input tokens in one pass, summed across the conversation, tool results, and retries. Default 32000.")
+	fs.IntVar(&c.ReflectionMaxOutputTokens, "reflection-max-output-tokens", c.ReflectionMaxOutputTokens,
+		"Maximum output tokens in one pass. Default 8000.")
+	fs.Float64Var(&c.ReflectionMaxCost, "reflection-max-cost", c.ReflectionMaxCost,
+		"Retained flag. The pass records cost at the published Standard rate for gemini-3.8-flash ($0.75/1M input, $3.75/1M output including thinking) and does not stop on this amount.")
+	fs.BoolVar(&c.UI, "ui", c.UI,
+		"Serve the embedded UI and read-only /api on the MCP listener. Default true. Requires --mcp-listen.")
+	fs.BoolVar(&c.Chat, "chat", c.Chat,
+		"Enable POST /api/chat. Default true. The model is not called until a request arrives, and only with the verified chat prompt.")
+	fs.BoolVar(&c.Voice, "voice", c.Voice,
+		"Enable the /api/voice WebSocket. Default true. The API key stays on the server. The microphone starts only after a click.")
+	fs.StringVar(&c.ChatModel, "chat-model", c.ChatModel,
+		"GenerateContent model for chat. Default gemini-3-flash-preview, which is a supported generateContent model. The process does not substitute another model.")
+	fs.StringVar(&c.VoiceModel, "voice-model", c.VoiceModel,
+		"Gemini Live model for voice. Default gemini-3.8-live, which supports bidiGenerateContent. The process does not substitute another model.")
+	fs.DurationVar(&c.ChatTimeout, "chat-timeout", c.ChatTimeout,
+		"Timeout for one chat request, including its tool loop. Default 2m.")
+	fs.StringVar(&c.ChatPromptKey, "chat-prompt-key", c.ChatPromptKey,
+		"Name of the chat system prompt in x-ray memory. The note memory_key is prompt:<name>. Default chat-system-prompt.")
+	fs.StringVar(&c.ChatPromptSeed, "chat-prompt-seed", c.ChatPromptSeed,
+		"Approved chat prompt file, written once when that memory key is absent. Example: docs/chat-system-prompt.md.")
+	fs.DurationVar(&c.ChatPromptTTL, "chat-prompt-ttl", c.ChatPromptTTL,
+		"How long a verified chat prompt is cached. Default 5m.")
+	fs.StringVar(&c.CatalogFile, "catalog-file", c.CatalogFile,
+		"Servicemap JSON loaded as the service catalog before x-ray refresh. Example: testdata/xray/catalog.json.")
+	fs.DurationVar(&c.CatalogTTL, "catalog-ttl", c.CatalogTTL,
+		"How long a catalog snapshot is reused before /api/graph asks x-ray again. Default 5m.")
 }
 
 // XRayEnabled reports whether --xray-server names one configured --mcp-server.
@@ -248,7 +356,103 @@ func (c *Config) Validate() error {
 	}
 	c.DecisionModel = model
 	c.GeminiAuth = auth
+	if err := c.validateReflection(); err != nil {
+		return err
+	}
+	if err := c.validateSurface(); err != nil {
+		return err
+	}
 	return c.validateMCP()
+}
+
+func (c *Config) validateSurface() error {
+	for _, item := range []struct {
+		name string
+		d    time.Duration
+	}{
+		{"--chat-timeout", c.ChatTimeout},
+		{"--chat-prompt-ttl", c.ChatPromptTTL},
+		{"--catalog-ttl", c.CatalogTTL},
+	} {
+		if item.d < 0 {
+			return fmt.Errorf("invalid %s %q (want >= 0)", item.name, item.d.String())
+		}
+	}
+	c.ChatModel = strings.TrimSpace(c.ChatModel)
+	c.VoiceModel = strings.TrimSpace(c.VoiceModel)
+	if err := validateAssistantModel("--chat-model", c.ChatModel); err != nil {
+		return err
+	}
+	if err := validateAssistantModel("--voice-model", c.VoiceModel); err != nil {
+		return err
+	}
+	c.ChatPromptKey = strings.TrimSpace(c.ChatPromptKey)
+	if c.ChatPromptKey == "" || strings.ContainsAny(c.ChatPromptKey, " \t=,") {
+		return fmt.Errorf("invalid --chat-prompt-key %q", c.ChatPromptKey)
+	}
+	c.ChatPromptSeed = strings.TrimSpace(c.ChatPromptSeed)
+	c.CatalogFile = strings.TrimSpace(c.CatalogFile)
+	if c.ChatTimeout == 0 {
+		c.ChatTimeout = 2 * time.Minute
+	}
+	if c.ChatPromptTTL == 0 {
+		c.ChatPromptTTL = 5 * time.Minute
+	}
+	if c.CatalogTTL == 0 {
+		c.CatalogTTL = 5 * time.Minute
+	}
+	return nil
+}
+
+func validateAssistantModel(flagName, model string) error {
+	model = strings.TrimSpace(model)
+	bare := strings.TrimPrefix(model, "models/")
+	if model == "" || bare == "" || bare == "gemini-decision-1" || strings.ContainsAny(model, " \t?#") {
+		return fmt.Errorf("invalid %s %q", flagName, model)
+	}
+	if strings.Contains(model, "/") && !strings.HasPrefix(model, "models/") {
+		return fmt.Errorf("invalid %s %q", flagName, model)
+	}
+	if strings.Count(model, "/") > 1 {
+		return fmt.Errorf("invalid %s %q", flagName, model)
+	}
+	return nil
+}
+
+func (c *Config) validateReflection() error {
+	for _, item := range []struct {
+		name string
+		d    time.Duration
+	}{
+		{"--reflection-interval", c.ReflectionInterval},
+		{"--reflection-check-interval", c.ReflectionCheckInterval},
+		{"--reflection-min-early-gap", c.ReflectionMinEarlyGap},
+		{"--reflection-stale-after", c.ReflectionStaleAfter},
+		{"--reflection-timeout", c.ReflectionTimeout},
+		{"--reflection-call-timeout", c.ReflectionCallTimeout},
+		{"--reflection-start-delay", c.ReflectionStartDelay},
+		{"--reflection-prompt-ttl", c.ReflectionPromptTTL},
+	} {
+		if item.d < 0 {
+			return fmt.Errorf("invalid %s %q (want >= 0)", item.name, item.d.String())
+		}
+	}
+	if c.ReflectionMaxRequests < 0 || c.ReflectionMaxInputTokens < 0 || c.ReflectionMaxOutputTokens < 0 {
+		return fmt.Errorf("invalid reflection budget (want >= 0)")
+	}
+	if math.IsNaN(c.ReflectionMaxCost) || math.IsInf(c.ReflectionMaxCost, 0) || c.ReflectionMaxCost < 0 {
+		return fmt.Errorf("invalid --reflection-max-cost %v (want >= 0)", c.ReflectionMaxCost)
+	}
+	c.ReflectionModel = strings.TrimSpace(c.ReflectionModel)
+	if c.ReflectionModel == "" {
+		c.ReflectionModel = "gemini-3.8-flash"
+	}
+	c.ReflectionPromptKey = strings.TrimSpace(c.ReflectionPromptKey)
+	if c.ReflectionPromptKey == "" || strings.ContainsAny(c.ReflectionPromptKey, " \t=,") {
+		return fmt.Errorf("invalid --reflection-prompt-key %q", c.ReflectionPromptKey)
+	}
+	c.ReflectionPromptSeed = strings.TrimSpace(c.ReflectionPromptSeed)
+	return nil
 }
 
 func validateThreshold(name string, value float64) error {

@@ -127,10 +127,28 @@ func serviceFromNode(body map[string]any, involvedName string) (*Service, bool) 
 		svc.Tier, svc.TierKnown = tier, true
 	}
 	svc.Team = strings.TrimSpace(attrs["team"])
+	svc.Namespace = strings.TrimSpace(attrs["namespace"])
+	svc.Domain = strings.TrimSpace(attrs["domain"])
 	if blast, ok := parseBlast(attrs["blast_radius"]); ok {
 		svc.Blast, svc.BlastKnown = blast, true
 	}
 	return svc, true
+}
+
+func catalogService(body map[string]any) (Service, bool) {
+	name := stringField(body, "title")
+	qn := stringField(body, "qn")
+	if name == "" {
+		name = qnName(qn)
+	}
+	if name == "" {
+		return Service{}, false
+	}
+	svc, ok := serviceFromNode(body, name)
+	if !ok || svc == nil {
+		return Service{}, false
+	}
+	return *svc, true
 }
 
 func qnName(qn string) string {
@@ -201,6 +219,41 @@ func hitsFrom(body map[string]any) []graphHit {
 		out = append(out, graphHit{QN: stringField(hit, "qn"), Kind: stringField(hit, "kind")})
 	}
 	return out
+}
+
+func noteFromNode(body map[string]any) Note {
+	text := stringField(body, "text")
+	if text == "" {
+		text = stringField(body, "body")
+	}
+	return Note{
+		QN:      stringField(body, "qn"),
+		At:      stringField(body, "at"),
+		Text:    text,
+		Title:   stringField(body, "title"),
+		Expires: stringField(body, "expires"),
+		Attrs:   attrMap(body["attrs"]),
+	}
+}
+
+// noteFromFullNode is the prompt read. Text comes from the node body.
+// A search preview is not text, even when it is the only prose on the node.
+func noteFromFullNode(body map[string]any) Note {
+	text := stringField(body, "text")
+	if text == "" {
+		text = stringField(body, "body")
+	}
+	if text == "" {
+		text = stringField(body, "content")
+	}
+	return Note{
+		QN:      stringField(body, "qn"),
+		At:      stringField(body, "at"),
+		Text:    text,
+		Title:   stringField(body, "title"),
+		Expires: stringField(body, "expires"),
+		Attrs:   attrMap(body["attrs"]),
+	}
 }
 
 func notesFrom(body map[string]any) []Note {
