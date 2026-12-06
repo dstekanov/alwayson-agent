@@ -83,8 +83,12 @@ func New(addr string, info version.Info, log zerolog.Logger, src Sources) *Serve
 	}, s.getDependencies)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_health",
-		Description: "Return the latest reflection record for this process. Status is unavailable, failed, degraded, stale, or reviewed. A missing record is unavailable.",
+		Description: "Return the latest reflection record for this process. Status is unavailable, failed, degraded, stale, or reviewed. A missing record is unavailable. live is the current open-issue count.",
 	}, s.getHealth)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_usage",
+		Description: "Return per-model usage counters, errors, estimates, and local cap state. Costs are estimates, not an invoice. Read-only.",
+	}, s.getUsage)
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return srv
 	}, &mcp.StreamableHTTPOptions{

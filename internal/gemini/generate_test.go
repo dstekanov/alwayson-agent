@@ -41,6 +41,7 @@ func TestGenerateContentPinsTheRequestAndDoesNotContinue(t *testing.T) {
 	out, err := gen.Generate(context.Background(), GenerateRequest{
 		Model:           GenerateModel,
 		MaxOutputTokens: 128,
+		ThinkingBudget:  1024,
 		Turns:           []Turn{{Role: "user", Text: "review"}},
 		Tools:           []Tool{{Name: "submit_reflection", Description: "finish", Schema: map[string]any{"type": "object"}}},
 	})
@@ -62,12 +63,12 @@ func TestGenerateContentPinsTheRequestAndDoesNotContinue(t *testing.T) {
 	if !strings.Contains(gotPath, GenerateModel) {
 		t.Fatalf("path = %s", gotPath)
 	}
-	if !strings.Contains(gotBody, `"maxOutputTokens":128`) {
-		t.Fatalf("body missing output cap: %s", gotBody)
+	if !strings.Contains(gotBody, `"maxOutputTokens":128`) || !strings.Contains(gotBody, `"thinkingBudget":1024`) {
+		t.Fatalf("body missing finite output or thinking cap: %s", gotBody)
 	}
 	// v1.79.1 keeps AutomaticContinuation in the client. A nil flag would send
 	// another request when finishReason is CONTINUATION. One request is the proof.
-	if out.InputTokens != 18 || out.OutputTokens != 5 || out.ReportedModel != "models/gemini-3.8-flash" {
+	if out.InputTokens != 18 || out.OutputTokens != 5 || out.CandidateTokens != 3 || out.ThinkingTokens != 2 || !out.SplitKnown || out.ReportedModel != "models/gemini-3.8-flash" {
 		t.Fatalf("usage = %+v", out)
 	}
 }

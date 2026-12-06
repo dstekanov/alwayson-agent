@@ -4,7 +4,8 @@ import { renderDetail } from './detail.js'
 import { el } from './dom.js'
 import { renderEvents } from './events.js'
 import { loadGraph, mountGraph } from './graph.js'
-import { renderHealth } from './health.js'
+import { renderBanner, renderHealth } from './health.js'
+import { renderUsage } from './usage.js'
 import { renderIssues } from './issues.js'
 
 const view = document.querySelector('#view')
@@ -26,6 +27,7 @@ async function boot() {
     if (detail) detail.replaceChildren(renderDetail(event.detail))
   })
   const hash = location.hash.replace('#', '').split('?')[0]
+  renderBanner(banner)
   show(hash || 'graph')
 }
 
@@ -36,6 +38,7 @@ async function show(name) {
   if (name === 'events') return renderEvents(view)
   if (name === 'issues') return renderIssues(view)
   if (name === 'health') return renderHealth(view)
+  if (name === 'usage') return renderUsage(view)
   if (name === 'chat') return renderChat(view, config)
   view.replaceChildren(el('p', null, 'Loading catalog…'))
   try {
@@ -49,9 +52,6 @@ async function show(name) {
   detail.append(renderDetail(null))
   view.replaceChildren(wrap, detail)
   mountGraph(wrap, graph, (node) => detail.replaceChildren(renderDetail(node)))
-  if (graph.note && (!graph.nodes || graph.nodes.length === 0)) banner.textContent = graph.note
-  else if (graph.stale) banner.textContent = graph.note || 'catalog is stale'
-  else banner.textContent = ''
 }
 
 boot()

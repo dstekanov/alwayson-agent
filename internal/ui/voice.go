@@ -11,6 +11,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"google.golang.org/genai"
+
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 // LiveSession is the Gemini Live connection the voice proxy uses.
@@ -74,22 +76,31 @@ func (o Options) voice(w http.ResponseWriter, r *http.Request) {
 		_ = sendJSON(voiceOut{Type: "error", Text: err.Error()})
 		return
 	}
+	lease, capErr := o.reserveVoice()
+	if capErr != nil {
+		_ = sendJSON(voiceOut{Type: "error", Text: usage.UserMessage(capErr)})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), voiceMaxSession)
 	defer cancel()
+	started := time.Now()
+	totals := &voiceTotals{}
 	sess, err := o.Live(ctx, liveConfig(instructions, o.VoiceModel))
 	if err != nil {
+		o.finishVoice(lease, started, totals, true)
 		o.Log.Warn().Str("model", o.VoiceModel).Str("err", "live connect failed").Msg("voice connect failed")
 		_ = sendJSON(voiceOut{Type: "error", Text: "live connect failed: " + err.Error()})
 		return
 	}
 	defer sess.Close()
+	defer o.finishVoice(lease, started, totals, false)
 	o.Log.Info().Str("model", o.VoiceModel).Msg("voice session started")
 	_ = sendJSON(voiceOut{Type: "ready", Model: o.VoiceModel})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer cancel()
-		o.pumpLive(ctx, sess, send, sendJSON)
+		o.pumpLive(ctx, sess, totals, send, sendJSON)
 	}()
 	for {
 		kind, data, err := conn.ReadMessage()
@@ -102,6 +113,7 @@ func (o Options) voice(w http.ResponseWriter, r *http.Request) {
 			if len(data) == 0 {
 				continue
 			}
+			totals.addAudio(len(data))
 			if err := sess.SendRealtimeInput(genai.LiveRealtimeInput{
 				Audio: &genai.Blob{Data: data, MIMEType: "audio/pcm;rate=16000"},
 			}); err != nil {
@@ -132,7 +144,7 @@ func (o Options) voice(w http.ResponseWriter, r *http.Request) {
 	<-done
 }
 
-func (o Options) pumpLive(ctx context.Context, sess LiveSession, send func(int, []byte) error, sendJSON func(voiceOut) error) {
+func (o Options) pumpLive(ctx context.Context, sess LiveSession, totals *voiceTotals, send func(int, []byte) error, sendJSON func(voiceOut) error) {
 	for {
 		if ctx.Err() != nil {
 			return
@@ -147,6 +159,7 @@ func (o Options) pumpLive(ctx context.Context, sess LiveSession, send func(int, 
 		if msg == nil {
 			continue
 		}
+		totals.note(msg.UsageMetadata)
 		if msg.ToolCall != nil {
 			o.answerTools(ctx, sess, msg.ToolCall, sendJSON)
 		}
@@ -208,9 +221,77 @@ func (o Options) answerTools(ctx context.Context, sess LiveSession, call *genai.
 	_ = sess.SendToolResponse(genai.LiveToolResponseInput{FunctionResponses: responses})
 }
 
+type voiceTotals struct {
+	mu    sync.Mutex
+	audio int64
+	in    int64
+	out   int64
+	think int64
+	total int64
+	split bool
+	seen  bool
+}
+
+func (v *voiceTotals) addAudio(n int) {
+	if v == nil || n <= 0 {
+		return
+	}
+	v.mu.Lock()
+	v.audio += int64(n)
+	v.mu.Unlock()
+}
+
+func (v *voiceTotals) note(u *genai.UsageMetadata) {
+	if v == nil || u == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	total := int64(u.TotalTokenCount)
+	if v.seen && total < v.total {
+		return
+	}
+	v.seen = true
+	v.total = total
+	v.in = int64(u.PromptTokenCount + u.ToolUsePromptTokenCount)
+	v.out = int64(u.ResponseTokenCount)
+	v.think = int64(u.ThoughtsTokenCount)
+	v.split = v.in > 0 || v.out > 0 || v.think > 0
+}
+
+func (o Options) reserveVoice() (usage.Lease, error) {
+	if o.Usage == nil {
+		return usage.Lease{}, nil
+	}
+	return o.Usage.Begin(o.VoiceModel, usage.ComponentVoice, 0)
+}
+
+func (o Options) finishVoice(lease usage.Lease, started time.Time, totals *voiceTotals, failed bool) {
+	if o.Usage == nil {
+		return
+	}
+	act := usage.Actual{Err: failed, Latency: time.Since(started)}
+	if !failed {
+		act.Voice = act.Latency
+	}
+	if totals != nil {
+		totals.mu.Lock()
+		act.AudioBytes = totals.audio
+		if totals.split {
+			in, out, think := totals.in, totals.out, totals.think
+			act.Input, act.Output, act.Thinking = &in, &out, &think
+		} else if totals.seen && totals.total > 0 {
+			total := totals.total
+			act.Unsplit = &total
+		}
+		totals.mu.Unlock()
+	}
+	o.Usage.Finish(lease, act)
+}
+
 func voiceAllowed(name string) bool {
 	switch name {
-	case "get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies":
+	case "get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage":
 		return true
 	default:
 		return false
@@ -219,7 +300,7 @@ func voiceAllowed(name string) bool {
 
 func liveConfig(instructions, model string) *genai.LiveConnectConfig {
 	decls := []*genai.FunctionDeclaration{}
-	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies"} {
+	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage"} {
 		decls = append(decls, &genai.FunctionDeclaration{
 			Name:                 name,
 			Description:          "Read-only alwayson tool " + name,

@@ -63,8 +63,12 @@ func TestGetServicesAndDependenciesOnKnownGraph(t *testing.T) {
 	if _, err := s.Call(ctx, "remember", map[string]any{}); err == nil {
 		t.Fatal("write tool was accepted")
 	}
-	if _, err := s.Call(ctx, "get_usage", map[string]any{}); err == nil {
-		t.Fatal("get_usage was accepted")
+	usageBody, err := s.Call(ctx, "get_usage", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usageBody["source"] != "unavailable" {
+		t.Fatalf("usage = %+v", usageBody)
 	}
 }
 

@@ -84,18 +84,22 @@ type GenerateRequest struct {
 	Tools           []Tool
 	ForceTool       string
 	MaxOutputTokens int32
+	ThinkingBudget  int32
 }
 
 // GenerateResult is the model turn. ReportedModel is the response model
 // version when the provider sends one. The caller keeps requesting Model.
 type GenerateResult struct {
-	ReportedModel string
-	Text          string
-	Calls         []FunctionCall
-	InputTokens   int
-	OutputTokens  int
-	UsageKnown    bool
-	Raw           *genai.Content
+	ReportedModel   string
+	Text            string
+	Calls           []FunctionCall
+	InputTokens     int
+	OutputTokens    int
+	CandidateTokens int
+	ThinkingTokens  int
+	SplitKnown      bool
+	UsageKnown      bool
+	Raw             *genai.Content
 }
 
 // Generator calls Models.GenerateContent. It does not call the Decisions API.
@@ -219,6 +223,10 @@ func (g *Generator) Generate(ctx context.Context, req GenerateRequest) (Generate
 	if req.MaxOutputTokens > 0 {
 		cfg.MaxOutputTokens = req.MaxOutputTokens
 	}
+	if req.ThinkingBudget > 0 {
+		budget := req.ThinkingBudget
+		cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingBudget: &budget}
+	}
 	if system := strings.TrimSpace(req.System); system != "" {
 		cfg.SystemInstruction = &genai.Content{Parts: []*genai.Part{{Text: system}}}
 	}
@@ -294,10 +302,13 @@ func decodeGenerate(requested string, resp *genai.GenerateContentResponse) Gener
 		u := resp.UsageMetadata
 		out.UsageKnown = true
 		out.InputTokens = int(u.PromptTokenCount + u.ToolUsePromptTokenCount)
-		out.OutputTokens = int(u.CandidatesTokenCount + u.ThoughtsTokenCount)
+		out.CandidateTokens = int(u.CandidatesTokenCount)
+		out.ThinkingTokens = int(u.ThoughtsTokenCount)
+		out.OutputTokens = out.CandidateTokens + out.ThinkingTokens
+		out.SplitKnown = true
 		if out.InputTokens == 0 && out.OutputTokens == 0 && u.TotalTokenCount > 0 {
-			// The split is missing. The output rate is the higher estimate,
-			// so the whole total is counted as output.
+			// The split is missing. Keep the total out of the priced fields.
+			out.SplitKnown = false
 			out.OutputTokens = int(u.TotalTokenCount)
 		}
 	}

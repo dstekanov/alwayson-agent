@@ -103,6 +103,9 @@ th, td { border: 1px solid var(--line); padding: 4px 8px; }
 pre { background: #10141b; padding: 8px; overflow: auto; }
 a { color: var(--accent); }
 .chip { cursor: pointer; }
+.counts.critical, .status.failed, .status.degraded { color: var(--critical); }
+.status.stale, .note { color: var(--signal); }
+.usage-model { margin-top: 12px; }
 @media (max-width: 800px) {
   .graph-wrap { grid-template-columns: 1fr; }
 }

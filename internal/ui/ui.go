@@ -22,6 +22,7 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/chat"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 //go:embed static
@@ -55,6 +56,7 @@ type Options struct {
 	ChatTimeout time.Duration
 	Live        LiveDialer
 	VoiceModel  string
+	Usage       *usage.Tracker
 	Workspace   string
 	Version     string
 	Log         zerolog.Logger
@@ -91,13 +93,14 @@ func Register(mux *http.ServeMux, o Options) {
 	mux.HandleFunc("GET /api/events", o.tool("get_events"))
 	mux.HandleFunc("GET /api/services", o.tool("get_services"))
 	mux.HandleFunc("GET /api/health", o.tool("get_health"))
+	mux.HandleFunc("GET /api/usage", o.tool("get_usage"))
 	mux.HandleFunc("GET /api/dependencies", o.tool("get_dependencies"))
 	mux.HandleFunc("GET /api/graph", o.graph)
 	mux.HandleFunc("POST /api/chat", o.chat)
 	mux.HandleFunc("GET /api/voice", o.voice)
 	mux.Handle("GET /{$}", file("index.html"))
 	for _, name := range []string{
-		"app.js", "api.js", "dom.js", "graph.js", "events.js", "issues.js", "health.js",
+		"app.js", "api.js", "dom.js", "graph.js", "events.js", "issues.js", "health.js", "usage.js",
 		"detail.js", "chat.js", "voice.js", "markdown.js", "pcm-worklet.js", "style.css", "favicon.svg",
 	} {
 		mux.Handle("GET /"+name, file(name))

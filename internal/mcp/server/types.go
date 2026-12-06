@@ -6,6 +6,7 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/catalog"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 // Sources are the read-only records the MCP tools can show.
@@ -16,6 +17,7 @@ type Sources struct {
 	Services ServiceSource
 	Catalog  CatalogSource
 	Health   HealthSource
+	Usage    *usage.Tracker
 	Now      func() time.Time
 }
 
@@ -90,6 +92,7 @@ type issueItem struct {
 	EventCount       int           `json:"event_count,omitempty"`
 	FirstSeen        string        `json:"first_seen,omitempty"`
 	LastSeen         string        `json:"last_seen,omitempty"`
+	Changed          string        `json:"changed,omitempty"`
 	Memory           string        `json:"memory,omitempty"`
 	Tier             *int          `json:"tier,omitempty"`
 	Team             string        `json:"team,omitempty"`

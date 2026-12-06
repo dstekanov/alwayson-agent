@@ -14,6 +14,7 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
 	"github.com/dstekanov/alwayson-learn/internal/prompt"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 var (
@@ -47,6 +48,8 @@ type Config struct {
 	MaxInputTokens  int
 	MaxOutputTokens int
 	MaxCostUSD      float64
+	IssueDebounce   time.Duration
+	CriticalBypass  bool
 	Prompts         PromptSource
 	Now             func() time.Time
 	After           func(time.Duration) <-chan time.Time
@@ -86,6 +89,9 @@ func (c Config) withDefaults() Config {
 	if c.StartDelay <= 0 {
 		c.StartDelay = time.Minute
 	}
+	if c.IssueDebounce <= 0 {
+		c.IssueDebounce = 45 * time.Second
+	}
 	if c.MaxTurns <= 0 {
 		c.MaxTurns = maxTurnsDefault
 	}
@@ -122,6 +128,7 @@ type Deps struct {
 	Services serviceSource
 	Catalog  dependencySource
 	Health   *HealthStore
+	Usage    *usage.Tracker
 }
 
 // Runner reviews one workspace.
@@ -134,6 +141,7 @@ type Runner struct {
 	mu      sync.Mutex
 	running bool
 	state   wsState
+	ctx     context.Context
 }
 
 // New builds a runner. Start runs the schedule. RunPass runs one pass now.
@@ -146,7 +154,7 @@ func New(cfg Config, deps Deps, log zerolog.Logger) *Runner {
 	return &Runner{
 		cfg:   cfg,
 		deps:  deps,
-		sched: Schedule{Interval: cfg.Interval, MinEarlyGap: cfg.MinEarlyGap, StaleAfter: cfg.StaleAfter},
+		sched: Schedule{Interval: cfg.Interval, MinEarlyGap: cfg.MinEarlyGap, StaleAfter: cfg.StaleAfter, CriticalBypass: cfg.CriticalBypass},
 		log:   log.With().Str("component", "reflection").Logger(),
 	}
 }
@@ -165,11 +173,15 @@ func (r *Runner) Start(ctx context.Context) {
 	if r == nil {
 		return
 	}
+	r.mu.Lock()
+	r.ctx = ctx
+	r.mu.Unlock()
 	go func() {
 		delay := r.cfg.StartDelay
 		for {
 			select {
 			case <-ctx.Done():
+				r.stopDebounce()
 				return
 			case <-r.cfg.After(delay):
 				r.Tick(ctx)
@@ -180,6 +192,19 @@ func (r *Runner) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+func (r *Runner) runCtx() context.Context {
+	if r == nil {
+		return context.Background()
+	}
+	r.mu.Lock()
+	ctx := r.ctx
+	r.mu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }
 
 func (r *Runner) pendingWait() time.Duration {
@@ -352,6 +377,7 @@ func (r *Runner) pass(ctx context.Context, trigger string, snap Snapshot) Health
 	evidence := map[string]bool{}
 	services := map[string]bool{}
 	evidenceOK := false
+	repairs := 0
 	b := newBudget(r.cfg.MaxRequests, r.cfg.MaxInputTokens, r.cfg.MaxOutputTokens, r.cfg.MaxCostUSD)
 	run := &passRun{r: r, rec: &rec}
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
@@ -430,7 +456,25 @@ func (r *Runner) pass(ctx context.Context, trigger string, snap Snapshot) Health
 				rec.Trajectory = append(rec.Trajectory, "submit rejected: "+vErr.Error())
 				continue
 			}
-			nowSnap := r.snapshot()
+			current := r.snapshot()
+			currentFacts := FactsFromIssues("current", current.OpenIssues)
+			if claimsHealthy(sub.HealthSummary, currentFacts) {
+				if repairs < 1 && turn < r.cfg.MaxTurns-1 {
+					repairs++
+					turns = append(turns, toolMessage(resp.Calls, "health_summary contradicts the current issue facts. Do not claim the workspace is healthy or that there are no open issues. Current facts: "+string(mustJSON(currentFacts))))
+					rec.Trajectory = append(rec.Trajectory, "submit rejected: false healthy claim")
+					continue
+				}
+				rec.Summary = DeterministicSummary(current.OpenIssues)
+				rec.SummaryAt = r.cfg.Now()
+				rec.SummarySource = "deterministic"
+				rec.Submitted = false
+				rec.EvidenceOK = evidenceOK
+				rec.AttemptError = "health summary contradicted open issues"
+				rec.Trajectory = append(rec.Trajectory, "deterministic summary")
+				return rec
+			}
+			nowSnap := current
 			rec.Submitted = true
 			rec.Summary = strings.Join(strings.Fields(sub.HealthSummary), " ")
 			rec.SummaryAt = r.cfg.Now()
@@ -532,20 +576,67 @@ func (r *Runner) callModel(ctx context.Context, system string, turns []Turn, for
 	if maxOut > 1<<20 {
 		maxOut = 1 << 20
 	}
-	return r.deps.Model.Generate(callCtx, Request{
+	lease, err := r.reserveUsage(maxOut)
+	if err != nil {
+		return Response{}, err
+	}
+	started := time.Now()
+	resp, err := r.deps.Model.Generate(callCtx, Request{
 		Model:           r.cfg.Model,
 		System:          system,
 		Turns:           append([]Turn(nil), turns...),
 		Tools:           toolDecls(),
 		ForceTool:       force,
 		MaxOutputTokens: int32(maxOut),
+		ThinkingBudget:  thinkingBudget(maxOut),
 	})
+	r.settleUsage(lease, resp, err, time.Since(started))
+	return resp, err
+}
+
+// thinkingBudget leaves room inside maxOutputTokens for the function call.
+// Open-issue passes in Prompts 07 and 09 used 7997 of 8000 output tokens,
+// thinking included, and the function call was malformed. This does not add
+// a dollar stop. The output cap is still the pass budget.
+func thinkingBudget(maxOut int) int32 {
+	if maxOut < 4 {
+		return 0
+	}
+	budget := 1024
+	if budget > maxOut/2 {
+		budget = maxOut / 2
+	}
+	return int32(budget)
+}
+
+func (r *Runner) reserveUsage(maxOut int) (usage.Lease, error) {
+	if r == nil || r.deps.Usage == nil {
+		return usage.Lease{}, nil
+	}
+	return r.deps.Usage.Begin(r.cfg.Model, usage.ComponentReflection, int64(maxOut))
+}
+
+func (r *Runner) settleUsage(lease usage.Lease, resp Response, err error, latency time.Duration) {
+	if r == nil || r.deps.Usage == nil {
+		return
+	}
+	act := usage.Actual{ProviderModel: resp.ReportedModel, Latency: latency, Err: err != nil}
+	if resp.SplitKnown {
+		in := int64(resp.InputTokens)
+		out := int64(resp.CandidateTokens)
+		think := int64(resp.ThinkingTokens)
+		act.Input, act.Output, act.Thinking = &in, &out, &think
+	} else if resp.UsageKnown {
+		total := int64(resp.InputTokens + resp.OutputTokens)
+		act.Unsplit = &total
+	}
+	r.deps.Usage.Finish(lease, act)
 }
 
 func (r *Runner) execTool(ctx context.Context, call ToolCall) (Projection, bool) {
 	ws := r.cfg.Workspace
 	switch call.Name {
-	case toolIssues, toolEvents, toolServices, toolDeps, toolSearch, toolRecall:
+	case toolIssues, toolEvents, toolServices, toolDeps, toolSearch, toolRecall, toolUsage:
 	default:
 		return errorProjection(call.Name, ws, "unknown tool"), false
 	}
@@ -593,6 +684,11 @@ func (r *Runner) execTool(ctx context.Context, call ToolCall) (Projection, bool)
 			return errorProjection(call.Name, ws, "memory recall failed"), true
 		}
 		return projectNotes(call.Name, ws, r.cfg.Cluster, r.cfg.MemoryMap, notes, limit, openAllow(r.deps.Issues)), false
+	case toolUsage:
+		if r.deps.Usage == nil {
+			return errorProjection(call.Name, ws, "usage is not configured"), false
+		}
+		return Projection{Tool: toolUsage, Workspace: ws, Note: "local counters, not an invoice and not evidence", Usage: r.deps.Usage.Snapshot()}, false
 	default:
 		return errorProjection(call.Name, ws, "unknown tool"), false
 	}
@@ -610,13 +706,15 @@ func (r *Runner) contextText(trigger string, snap Snapshot) string {
 		if i >= 8 {
 			break
 		}
-		rows = append(rows, row{IssueRef: iss.Ref(), Service: iss.Key.Service, Severity: string(iss.Severity), Reason: iss.Key.Reason})
+		rows = append(rows, row{IssueRef: iss.Ref(), Service: issue.ServiceName(iss), Severity: string(iss.Severity), Reason: iss.Key.Reason})
 	}
+	facts := FactsFromIssues("snapshot", snap.OpenIssues)
 	body, _ := json.Marshal(map[string]any{
 		"workspace":        r.cfg.Workspace,
 		"trigger":          trigger,
 		"open_issue_count": len(snap.OpenIssues),
 		"open_issues":      rows,
+		"facts":            facts,
 		"pressure":         snap.Pressure,
 		"untrusted":        false,
 	})
@@ -668,7 +766,7 @@ func allowArgs(name string, args map[string]any, ws string) (map[string]any, err
 	case toolSearch, toolRecall:
 		allowed["query"] = true
 		allowed["workspace"] = true
-		allowed["memory_type"] = true
+	case toolUsage:
 	}
 	for key := range args {
 		if !allowed[key] {
@@ -803,9 +901,20 @@ func toolDecls() []ToolDecl {
 		{Name: toolDeps, Description: "Walk dependencies. direction up follows callers, down follows calls, both walks both. depth is 1, 2, or 3. Read-only.", Schema: obj(map[string]any{"name": str, "qn": str, "direction": str, "depth": num, "workspace": str}, nil)},
 		{Name: toolSearch, Description: "Search this workspace's memory map. Note text is not included and is not evidence.", Schema: obj(map[string]any{"query": str, "workspace": str, "limit": num}, []string{"query"})},
 		{Name: toolRecall, Description: "Recall this workspace's memory notes. Note text is not included and is not evidence.", Schema: obj(map[string]any{"query": str, "workspace": str, "limit": num}, []string{"query"})},
-		{Name: toolSubmit, Description: "Submit the pass. Call exactly once, with no other tool call in that response.", Schema: obj(map[string]any{
+		{Name: toolUsage, Description: "Read this process's model usage counters, errors, estimates, and local caps. The result is not evidence and not an invoice.", Schema: obj(map[string]any{}, nil)},
+		{Name: toolSubmit, Description: "Submit the pass. Call exactly once, with no other tool call in that response. health_summary must match the current issue facts.", Schema: obj(map[string]any{
 			"health_summary": str,
-			"memory":         map[string]any{"type": "array"},
+			"memory": map[string]any{"type": "array", "items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"op":        map[string]any{"type": "string", "enum": []string{"add"}},
+					"kind":      map[string]any{"type": "string", "enum": []string{"pattern", "theory", "question"}},
+					"statement": str,
+					"evidence":  map[string]any{"type": "array", "items": str},
+					"service":   str,
+				},
+				"required": []string{"op", "kind", "statement"},
+			}},
 		}, []string{"health_summary"})},
 	}
 }

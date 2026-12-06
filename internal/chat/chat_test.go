@@ -26,7 +26,7 @@ func (m *scriptModel) Generate(_ context.Context, req gemini.GenerateRequest) (g
 		// when telling the model it cannot remember. That is allowed.
 	}
 	for _, tool := range req.Tools {
-		if tool.Name == "remember" || tool.Name == "forget" || tool.Name == "get_usage" {
+		if tool.Name == "remember" || tool.Name == "forget" {
 			return gemini.GenerateResult{}, errors.New("write tool offered")
 		}
 	}

@@ -1,10 +1,33 @@
 # Trial runbook
 
-This is the Batch 2 process. It uses the existing kind context `kind-alwayson-learn` when that API answers, the learn X-Ray on `127.0.0.1:18086`, and the learn embedder on `127.0.0.1:18091`. It does not change kubectl's current context and it does not stop the other lab's processes on ports 18085, 18090, or 18095.
+Batch 3 added a second process. It uses the existing kind context `kind-alwayson-learn` when that API answers, the learn X-Ray on `127.0.0.1:18086`, and the learn embedder on `127.0.0.1:18091`. It does not change kubectl's current context and it does not stop the other lab's processes on ports 18085, 18090, or 18095.
 
-The Prompt 09 process, PID 9534 on `127.0.0.1:18109`, was already gone at the start of this batch.
+On 2026-12-06 the kind node container came back after Docker Desktop was started, and the apiserver was still not accepting connections. `kubectl --context kind-alwayson-learn` gets EOF from `https://127.0.0.1:62961`. The current context stays `docker-desktop`.
 
-## Running process
+## Batch 3 process
+
+| Item | Value |
+|---|---|
+| PID | 13514 |
+| Binary | `bin/alwayson` |
+| Listen | `127.0.0.1:18111` |
+| UI | `http://127.0.0.1:18111/` |
+| MCP | `http://127.0.0.1:18111/mcp` |
+| X-Ray | `http://127.0.0.1:18086/mcp` (PID 18600) |
+| Embedder | `http://127.0.0.1:18091` (PID 18053) |
+| Context flag | `kind-alwayson-learn` |
+| Namespace | `alwayson-learn` |
+| Catalog | file first, then x-ray refresh (3 nodes, source `xray`) |
+| Log | `/tmp/alwayson-learn-trial/b3.log` |
+| Stop | `kill -TERM 13514` |
+
+Caps are unlimited unless `--model-limit` is set. The first reflection check waits 10 minutes. Usage snapshots reload after the x-ray dial finishes.
+
+## Batch 2 process
+
+PID 22739 on `127.0.0.1:18110` was still running and was not stopped.
+
+## Batch 2 details
 
 | Item | Value |
 |---|---|

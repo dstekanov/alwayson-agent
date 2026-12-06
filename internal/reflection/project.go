@@ -24,6 +24,7 @@ type Projection struct {
 	Truncated     bool   `json:"truncated,omitempty"`
 	Note          string `json:"note,omitempty"`
 	Error         string `json:"error,omitempty"`
+	Usage         any    `json:"usage,omitempty"`
 }
 
 // Item is one typed row. Evidence ids come from IssueRef and Evidence only.
@@ -96,7 +97,7 @@ func projectIssues(ws, cluster string, issues []issue.Issue, service, severity, 
 		if status != "any" && iss.Status != status {
 			continue
 		}
-		if service != "" && iss.Key.Service != service {
+		if service != "" && issue.ServiceName(iss) != service {
 			continue
 		}
 		if severity != "" && string(iss.Severity) != severity {
@@ -105,7 +106,7 @@ func projectIssues(ws, cluster string, issues []issue.Issue, service, severity, 
 		item := Item{
 			Kind:       "issue",
 			IssueRef:   iss.Ref(),
-			Service:    iss.Key.Service,
+			Service:    issue.ServiceName(iss),
 			Severity:   string(iss.Severity),
 			Status:     iss.Status,
 			Reason:     iss.Key.Reason,
@@ -226,7 +227,7 @@ func projectNotes(toolName, ws, cluster, memoryMap string, notes []xray.Note, li
 			continue
 		}
 		kind := note.Attrs["type"]
-		if kind == "prompt" || strings.HasPrefix(note.Attrs["memory_key"], "prompt:") {
+		if kind == "usage" || strings.HasPrefix(note.Attrs["memory_key"], "usage:") || kind == "prompt" || strings.HasPrefix(note.Attrs["memory_key"], "prompt:") {
 			out.RejectedScope++
 			continue
 		}
@@ -294,6 +295,9 @@ func noteCites(note xray.Note, allow map[string]bool) bool {
 }
 
 func sameScope(ws, cluster, wantWS, wantCluster string) bool {
+	if strings.TrimSpace(ws) == "" {
+		ws = wantWS
+	}
 	if ws != wantWS {
 		return false
 	}

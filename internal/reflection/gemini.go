@@ -37,18 +37,21 @@ func (m GeminiModel) Generate(ctx context.Context, req Request) (Response, error
 	}
 	out, err := m.Gen.Generate(ctx, gemini.GenerateRequest{
 		Model: req.Model, System: req.System, Turns: turns, Tools: tools, ForceTool: req.ForceTool,
-		MaxOutputTokens: req.MaxOutputTokens,
+		MaxOutputTokens: req.MaxOutputTokens, ThinkingBudget: req.ThinkingBudget,
 	})
 	if err != nil {
 		return Response{}, err
 	}
 	resp := Response{
-		ReportedModel: out.ReportedModel,
-		Text:          out.Text,
-		InputTokens:   out.InputTokens,
-		OutputTokens:  out.OutputTokens,
-		UsageKnown:    out.UsageKnown,
-		Raw:           out.Raw,
+		ReportedModel:   out.ReportedModel,
+		Text:            out.Text,
+		InputTokens:     out.InputTokens,
+		OutputTokens:    out.OutputTokens,
+		CandidateTokens: out.CandidateTokens,
+		ThinkingTokens:  out.ThinkingTokens,
+		SplitKnown:      out.SplitKnown,
+		UsageKnown:      out.UsageKnown,
+		Raw:             out.Raw,
 	}
 	for _, call := range out.Calls {
 		resp.Calls = append(resp.Calls, ToolCall{ID: call.ID, Name: call.Name, Args: call.Args})

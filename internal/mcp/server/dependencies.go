@@ -25,6 +25,7 @@ var readOnlyTools = map[string]bool{
 	"get_services":     true,
 	"get_health":       true,
 	"get_dependencies": true,
+	"get_usage":        true,
 }
 
 type depArgs struct {
@@ -258,6 +259,9 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) (ma
 			return nil, err
 		}
 		_, out, err := s.getDependencies(ctx, nil, in)
+		return mustMap(out), err
+	case "get_usage":
+		_, out, err := s.getUsage(ctx, nil, struct{}{})
 		return mustMap(out), err
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)

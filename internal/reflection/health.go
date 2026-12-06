@@ -54,7 +54,7 @@ func (h *HealthStore) Put(rec HealthRecord) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.have && !rec.Submitted {
+	if h.have && !rec.Submitted && rec.SummarySource != "deterministic" {
 		rec.Summary = h.rec.Summary
 		rec.SummaryAt = h.rec.SummaryAt
 		if rec.Fingerprint == "" {
@@ -145,6 +145,7 @@ func viewRecord(rec HealthRecord, status string) map[string]any {
 		"memory_failed":        rec.MemoryFailed,
 		"memory_skipped":       rec.MemorySkipped,
 		"memory_not_attempted": rec.MemoryNotAttempted,
+		"summary_source":       rec.SummarySource,
 		"trajectory":           rec.Trajectory,
 		"last_error":           rec.AttemptError,
 	}

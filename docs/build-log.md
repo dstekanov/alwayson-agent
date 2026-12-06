@@ -1078,5 +1078,84 @@ The chat note was written once: `session//memory/20261206T052421.297Z-system-pro
 
 Stop. Prompt 13 is not approved.
 
+## Batch 3 — Prompts 13 and 15
+
+Date: 2026-12-06
+
+### Decision
+
+Usage is one process tracker shared by Decision1, reflection, chat, and voice. The default cap is unlimited. A repeatable `--model-limit` sets `rpm`, `tpm`, `rpd`, and optional `vpd` and `cpd`. Zero on a field is unlimited. A call reserves one slot before it is sent. `Finish` writes the provider's input, output, and thinking once and drops the reservation. `Release` drops a reservation that was never sent. A 504 with no usage object counts as a request and an error and leaves the token split unknown. It is not given a dollar amount.
+
+Prices are table `learn-2026-12-06`. `gemini-decision-1` input is $0.10 / 1M, the figure recorded in Prompt 06B. Output is not priced; a reported output of 0 still yields an input estimate. `gemini-3.8-flash` is $0.75 / 1M input and $3.75 / 1M output through 2026-12-31, thinking included in the output rate and stored as its own field. `gemini-3-flash-preview` and `gemini-3.8-live` stay `cost_status=unknown`. These figures are estimates, not an invoice and not the provider quota.
+
+Daily counters are add-only `type=usage` notes. The key is `usage:<namespace>:<workspace>:<model>:<YYYY-MM-DD>`, and each flush adds `:vN`. The loader keeps the highest version whose hash matches the body. Older versions are not added. Two different bodies at the same version are ambiguous and are not summed. A timeout is reconciled by that hash and is not written again. A refused connection stays dirty and is retried. Empty namespace is stored as `*`. This process does not call `forget`.
+
+`Store.OnChange` fires on open, close, merge, and a severity change. An event append does not. Close and merge are store methods. The model still cannot call them. Reflection debounces those events for `--reflection-issue-debounce` (45s). A new or raised warning or critical issue bypasses the early gap once when `--reflection-critical-bypass` is true. Other changes wait. A pass that is already running does not start a second one, and ids that arrive during it stay queued. An empty issue workspace matches the controller workspace. The service name falls back to `Service.Name`.
+
+The first reflection turn carries typed issue facts marked `snapshot`. A submit is checked against the store at that moment. A healthy or no-issues claim while a warning or critical issue is open is repaired once. The next bad claim is replaced with a deterministic `Degraded:` line, `summary_source=deterministic`, and the status stays degraded. A model failure, timeout, or cap does not become `reviewed`. The banner reads `/api/issues`. A failed issues fetch says `open issues unknown`. Stale is based on `changed`, which append does not move.
+
+Reflection requests set `thinkingBudget` to at most 1024 and at most half of the remaining output cap. The 8000 output cap is unchanged. Prompts 07 and 09 spent that cap, thinking included, and the function call was malformed. The submit schema now names the memory fields. Go validation is unchanged. There is still no dollar stop.
+
+### Observed result
+
+`go test -count=1 ./...`, `go vet ./...`, and `go test -race -count=1` on the touched packages exited 0. `node --test` on the markdown, graph, and health modules exited 0, 11 tests. The loopback generate test shows `thinkingBudget` 1024 beside `maxOutputTokens` 128, and splits 3 candidate tokens from 2 thinking tokens.
+
+Live X-Ray at `127.0.0.1:18086`, workspace `usage-20261206T135359.786418000`: version 1 reloaded as 1 request, then version 2 reloaded as 2 requests and 16 input tokens. The two versions were not added. A flush to `127.0.0.1:1` returned `mcp server is not connected` and left the counter dirty.
+
+Provider calls, not invoices:
+
+| Call | Provider usage | Tracker |
+|---|---|---|
+| `gemini-decision-1` | 168 input, 0 output, one HTTP call | 1 request, 0 errors, estimate $0.0000168 |
+| `gemini-3-flash-preview` | 8 input, 1 candidate, 47 thinking | 1 request, split kept, `cost_status=unknown` |
+| `gemini-3.8-flash` reflection | HTTP 504, then the one retry 504, no usage object | 2 requests, 2 errors, `unknown_usage=2`, tokens 0 |
+
+The reflection pass logged `trigger=issue_change`, `critical_bypass=true`, `issue_ids=[iss-1]`, status `failed`, `memory_written=0`, prompt `p07-1` digest `2f42ed09c59f6648cfb2d6d4cca5f142d006983816eeca4e35888d1da9bb8d01`. The provider text was `Deadline expired before operation could complete`. The pass did not submit and did not write memory.
+
+Docker Desktop was not running. Starting it brought `alwayson-learn-control-plane` back on `127.0.0.1:62961`. `kind get clusters` lists `alwayson-learn`. The apiserver static pod attempts 5 and 6 exited. The last log line is `etcd grpc connection not ready: context deadline exceeded` after an authentication handshake to `127.0.0.1:2379` timed out. `kubectl --context kind-alwayson-learn get --raw=/readyz` returns EOF. kubectl's current context stayed `docker-desktop`. No cluster was created or deleted.
+
+`/api/graph?refresh=true` on the new process returned source `xray` and 3 nodes. The log has `catalog refreshed` and does not have `event cache synced`.
+
+Trial process PID 13514, `http://127.0.0.1:18111/`, MCP `http://127.0.0.1:18111/mcp`, log `/tmp/alwayson-learn-trial/b3.log`. Stop with `kill -TERM 13514`. PID 22739 on `127.0.0.1:18110` was left running. The browser showed `0 open · unavailable · no reflection summary`, the Usage note that the cost is not an invoice, and the health page status `unavailable` with `0 open`. The log does not contain the API key.
+
+### Reference comparison
+
+| Behavior | Reference `62aaf8a` | This process |
+|---|---|---|
+| Default caps | Conservative rpm/tpm/rpd and voice minutes | Unlimited, by the owner's decision for this lab |
+| Windows | Minute, hour, and day, including rph/tph/tpd | Minute `rpm`/`tpm` and UTC day `rpd`/`vpd`/`cpd` |
+| Reservation | Check, then record after the call | Reserve before the call, settle or release once |
+| Persistence | `Remember` replaces a note and forgets the old qn after the new write | Add-only versioned snapshot, latest valid version, no forget |
+| Prices | One flash table, about $0.15 / $0.60 | Explicit table above; unknown models stay unknown |
+| Issue hook | `OnChange`, 45s debounce, high bypass | Same trigger rules, one workspace |
+| False healthy claim | One repair, then a deterministic line | Same, and the status stays degraded rather than reviewed |
+
+### Experiment
+
+```bash
+go test -count=1 -v ./internal/usage -run TestTinyCapBlocksAndResets
+```
+
+The second `Begin` fails with `resets at` the next UTC minute. Change `RPM: 1` to `RPM: 2` in that test and the second call is allowed. The running trial does not set `--model-limit`, so its caps stay unlimited.
+
+### Knowledge check
+
+A flush writes version 3 and the response is lost, then the process restarts and finds that note. Why must the next flush not also add version 3's counters to the in-memory total?
+
+### Limitations
+
+- One writer. Two processes can publish two different bodies at the same version. That key is not summed and is not flushed again.
+- A crash before a flush drops the counts since the last stored version. Minute windows are not stored.
+- `vpd` is checked against completed voice time at session start. The session's own duration is counted when it ends.
+- `cpd` blocks only when the day's cost status is `estimated`. An unknown price does not invent a block.
+- The live reflection pass did not reach `submit_reflection`. The 504s returned no usage, so the thinking budget was not observed on a completed provider response. The loopback test shows the field on the request.
+- The kind apiserver is not serving. This batch did not ingest a new Event and did not prove informer sync.
+- Close and merge notify the store. Reflection does not call them.
+- No commit and no push. Prompts 16 and 17 were not started.
+
+### Next step
+
+Stop. Prompt 16 is not approved.
+
 
 

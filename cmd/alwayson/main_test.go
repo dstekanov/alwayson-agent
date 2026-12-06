@@ -276,7 +276,7 @@ func TestProbeListsAndCallsLocalServer(t *testing.T) {
 		}, stderr, fakeConnect("kind-alwayson-learn"))
 	}()
 	waitForLog(t, stderr, "mcp probe get_version")
-	waitForLog(t, stderr, "mcp probe call failed")
+	waitForLog(t, stderr, "mcp probe get_usage")
 	waitForLog(t, stderr, "event cache synced")
 	var probe map[string]any
 	var listen string
@@ -305,8 +305,8 @@ func TestProbeListsAndCallsLocalServer(t *testing.T) {
 	if !strings.Contains(stderr.String(), "mcp probe get_health") || !strings.Contains(stderr.String(), `"status":"unavailable"`) {
 		t.Fatalf("get_health probe missing: %s", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "get_usage") {
-		t.Fatalf("unknown tool probe missing: %s", stderr.String())
+	if !strings.Contains(stderr.String(), "mcp probe get_usage") {
+		t.Fatalf("get_usage probe missing: %s", stderr.String())
 	}
 	cancel()
 	select {

@@ -35,17 +35,19 @@ var PressureReasons = map[string]bool{
 
 // Schedule is the clock for one workspace.
 type Schedule struct {
-	Interval    time.Duration
-	MinEarlyGap time.Duration
-	StaleAfter  time.Duration
+	Interval       time.Duration
+	MinEarlyGap    time.Duration
+	StaleAfter     time.Duration
+	CriticalBypass bool
 }
 
-// Decision is the scheduler's answer. Wait > 0 means the fingerprint change
-// stays pending until the next check. It is not dropped.
+// Decision is the scheduler's answer. Wait > 0 means the change stays
+// pending until the next check. It is not dropped.
 type Decision struct {
 	Run     bool
 	Trigger string
 	Wait    time.Duration
+	Bypass  bool
 }
 
 // Snapshot is the cheap state a check compares.
@@ -63,6 +65,9 @@ type wsState struct {
 	summaryAt   time.Time
 	dirty       bool
 	pendingFP   string
+	pendingIDs  []string
+	pendingHigh bool
+	debounce    *time.Timer
 }
 
 // NeedsReview is true when the workspace has open issues, pressure, no
@@ -94,6 +99,19 @@ func (s Schedule) Decide(now time.Time, st wsState, snap Snapshot) Decision {
 	return Decision{Run: true, Trigger: triggerChange}
 }
 
+// DecideIssue schedules a pass for a material issue change.
+// A new or raised warning or critical issue bypasses the early gap once
+// when CriticalBypass is set. Other changes wait, and the caller keeps them.
+func (s Schedule) DecideIssue(now time.Time, st wsState, high bool) Decision {
+	if s.CriticalBypass && high {
+		return Decision{Run: true, Trigger: triggerIssueChange, Bypass: true}
+	}
+	if wait := s.earlyGap(now, st); wait > 0 {
+		return Decision{Trigger: triggerIssueChange, Wait: wait}
+	}
+	return Decision{Run: true, Trigger: triggerIssueChange}
+}
+
 func (s Schedule) earlyGap(now time.Time, st wsState) time.Duration {
 	if s.MinEarlyGap <= 0 || st.lastAttempt.IsZero() {
 		return 0
@@ -117,7 +135,11 @@ func (s Schedule) earlyGap(now time.Time, st wsState) time.Duration {
 func BuildSnapshot(ws, cluster string, issues []issue.Issue, events []observe.EventRecord, now time.Time, window time.Duration) Snapshot {
 	snap := Snapshot{Workspace: ws}
 	for _, iss := range issues {
-		if iss.Workspace != ws || (cluster != "" && iss.Cluster != cluster) || iss.Status != issue.StatusOpen {
+		issWS := iss.Workspace
+		if strings.TrimSpace(issWS) == "" {
+			issWS = ws
+		}
+		if issWS != ws || (cluster != "" && iss.Cluster != cluster) || iss.Status != issue.StatusOpen {
 			continue
 		}
 		snap.OpenIssues = append(snap.OpenIssues, iss)
@@ -126,7 +148,11 @@ func BuildSnapshot(ws, cluster string, issues []issue.Issue, events []observe.Ev
 	seen := map[string]bool{}
 	cutoff := now.Add(-window)
 	for _, ev := range events {
-		if ev.Workspace != ws || (cluster != "" && ev.Cluster != cluster) {
+		evWS := ev.Workspace
+		if strings.TrimSpace(evWS) == "" {
+			evWS = ws
+		}
+		if evWS != ws || (cluster != "" && ev.Cluster != cluster) {
 			continue
 		}
 		if !PressureReasons[ev.Reason] || ev.LastSeen.Before(cutoff) {

@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 const (
@@ -88,6 +90,10 @@ type Config struct {
 	ReflectionMaxInputTokens  int
 	ReflectionMaxOutputTokens int
 	ReflectionMaxCost         float64
+	ReflectionIssueDebounce   time.Duration
+	ReflectionCriticalBypass  bool
+	UsageFlush                time.Duration
+	modelLimitArgs            stringList
 	// UI serves the embedded page on the MCP listener. Default true.
 	UI bool
 	// Chat and Voice are the read-only assistant. They do not enable --gemini.
@@ -139,6 +145,9 @@ func Default() Config {
 		ReflectionMaxInputTokens:  32000,
 		ReflectionMaxOutputTokens: 8000,
 		ReflectionMaxCost:         0.05,
+		ReflectionIssueDebounce:   45 * time.Second,
+		ReflectionCriticalBypass:  true,
+		UsageFlush:                time.Minute,
 		UI:                        true,
 		Chat:                      true,
 		Voice:                     true,
@@ -237,6 +246,14 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 		"Maximum output tokens in one pass. Default 8000.")
 	fs.Float64Var(&c.ReflectionMaxCost, "reflection-max-cost", c.ReflectionMaxCost,
 		"Retained flag. The pass records cost at the published Standard rate for gemini-3.8-flash ($0.75/1M input, $3.75/1M output including thinking) and does not stop on this amount.")
+	fs.DurationVar(&c.ReflectionIssueDebounce, "reflection-issue-debounce", c.ReflectionIssueDebounce,
+		"How long to batch issue open, close, merge, and severity changes before a reflection pass. Default 45s.")
+	fs.BoolVar(&c.ReflectionCriticalBypass, "reflection-critical-bypass", c.ReflectionCriticalBypass,
+		"A new or raised warning or critical issue bypasses the early gap once. Other issue changes wait. Default true.")
+	fs.Var(&c.modelLimitArgs, "model-limit",
+		"Repeatable local cap name=rpm:N,tpm:N,rpd:N,vpd:N,cpd:N. 0 is unlimited. default or * sets the baseline. The process default is unlimited.")
+	fs.DurationVar(&c.UsageFlush, "usage-flush", c.UsageFlush,
+		"How often dirty daily usage snapshots are written to x-ray. Default 1m. Shutdown flushes once more.")
 	fs.BoolVar(&c.UI, "ui", c.UI,
 		"Serve the embedded UI and read-only /api on the MCP listener. Default true. Requires --mcp-listen.")
 	fs.BoolVar(&c.Chat, "chat", c.Chat,
@@ -432,6 +449,8 @@ func (c *Config) validateReflection() error {
 		{"--reflection-call-timeout", c.ReflectionCallTimeout},
 		{"--reflection-start-delay", c.ReflectionStartDelay},
 		{"--reflection-prompt-ttl", c.ReflectionPromptTTL},
+		{"--reflection-issue-debounce", c.ReflectionIssueDebounce},
+		{"--usage-flush", c.UsageFlush},
 	} {
 		if item.d < 0 {
 			return fmt.Errorf("invalid %s %q (want >= 0)", item.name, item.d.String())
@@ -452,7 +471,15 @@ func (c *Config) validateReflection() error {
 		return fmt.Errorf("invalid --reflection-prompt-key %q", c.ReflectionPromptKey)
 	}
 	c.ReflectionPromptSeed = strings.TrimSpace(c.ReflectionPromptSeed)
+	if _, _, err := usage.ParseLimits([]string(c.modelLimitArgs)); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ModelLimits returns the raw --model-limit values.
+func (c Config) ModelLimits() []string {
+	return append([]string(nil), c.modelLimitArgs...)
 }
 
 func validateThreshold(name string, value float64) error {

@@ -20,8 +20,12 @@ const (
 	// The first occurrence stays. Older later occurrences are dropped first.
 	MaxEventRefs = 32
 
-	// StatusOpen is the only status this store writes.
+	// StatusOpen is the status of an issue the agent opened.
 	StatusOpen = "open"
+	// StatusClosed and StatusMerged are material changes. The model does not
+	// set them; Close and Merge are store operations for an explicit caller.
+	StatusClosed = "closed"
+	StatusMerged = "merged"
 
 	// MemoryStored means the corresponding note was found or written.
 	MemoryStored = "stored"
@@ -106,6 +110,9 @@ type Issue struct {
 	Decision   Decision
 	Created    time.Time
 	Updated    time.Time
+	// Changed is the last open, close, merge, or severity change.
+	// An event append updates Updated and leaves Changed alone.
+	Changed time.Time
 }
 
 // Ref returns process/id, the persisted identity of this incident.
@@ -135,6 +142,7 @@ type Store struct {
 	seq       uint64
 	maxIssues int
 	maxEvents int
+	listeners []ChangeFunc
 }
 
 // NewStore returns an empty store with the process limits.
@@ -158,6 +166,31 @@ func NewStoreLimits(maxIssues, maxEvents int) *Store {
 	}
 }
 
+// OnChange registers a listener for open, close, merge, and severity changes.
+// The listener runs without the store lock. An event append does not call it.
+func (s *Store) OnChange(fn ChangeFunc) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	s.listeners = append(s.listeners, fn)
+	s.mu.Unlock()
+}
+
+func (s *Store) emit(ev ChangeEvent) {
+	if s == nil || ev.Kind == "" {
+		return
+	}
+	s.mu.Lock()
+	ls := append([]ChangeFunc(nil), s.listeners...)
+	s.mu.Unlock()
+	for _, fn := range ls {
+		if fn != nil {
+			fn(ev)
+		}
+	}
+}
+
 // OpenOrAppend opens an issue or records another occurrence.
 // A later call does not change the starting severity.
 // The same evidence UID is a new occurrence only when its series count is
@@ -169,11 +202,13 @@ func (s *Store) OpenOrAppend(key Key, process string, svc ServiceInfo, ev EventR
 		return Result{}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if iss, ok := s.byKey[key]; ok {
-		return s.appendLocked(iss, svc, ev, now)
+		res := s.appendLocked(iss, svc, ev, now)
+		s.mu.Unlock()
+		return res
 	}
 	if len(s.byID) >= s.maxIssues {
+		s.mu.Unlock()
 		return Result{Full: true}
 	}
 	s.seq++
@@ -192,10 +227,61 @@ func (s *Store) OpenOrAppend(key Key, process string, svc ServiceInfo, ev EventR
 		Generation:       1,
 		Created:          now,
 		Updated:          now,
+		Changed:          now,
 	}
 	s.byKey[key] = iss
 	s.byID[iss.ID] = iss
-	return Result{Issue: cloneIssue(iss), Created: true, Appended: true, FirstUID: true}
+	out := Result{Issue: cloneIssue(iss), Created: true, Appended: true, FirstUID: true}
+	evChange := ChangeEvent{Workspace: key.Workspace, IssueIDs: []string{iss.ID}, Kind: ChangeOpened, Severity: starting}
+	s.mu.Unlock()
+	s.emit(evChange)
+	return out
+}
+
+// Close marks an open issue closed and notifies listeners.
+// A missing or already closed issue is unchanged.
+func (s *Store) Close(id string, now time.Time) (Issue, bool) {
+	if s == nil {
+		return Issue{}, false
+	}
+	s.mu.Lock()
+	iss, ok := s.byID[id]
+	if !ok || iss.Status != StatusOpen {
+		s.mu.Unlock()
+		return Issue{}, false
+	}
+	iss.Status = StatusClosed
+	iss.Updated = now
+	iss.Changed = now
+	out := cloneIssue(iss)
+	ev := ChangeEvent{Workspace: iss.Workspace, IssueIDs: []string{id}, Kind: ChangeClosed, Severity: iss.Severity}
+	s.mu.Unlock()
+	s.emit(ev)
+	return out, true
+}
+
+// Merge marks src merged into dst. Both must be open and distinct.
+func (s *Store) Merge(srcID, dstID string, now time.Time) (Issue, Issue, bool) {
+	if s == nil || srcID == "" || dstID == "" || srcID == dstID {
+		return Issue{}, Issue{}, false
+	}
+	s.mu.Lock()
+	src, okSrc := s.byID[srcID]
+	dst, okDst := s.byID[dstID]
+	if !okSrc || !okDst || src.Status != StatusOpen || dst.Status != StatusOpen {
+		s.mu.Unlock()
+		return Issue{}, Issue{}, false
+	}
+	src.Status = StatusMerged
+	src.Updated = now
+	src.Changed = now
+	dst.Updated = now
+	dst.Changed = now
+	outSrc, outDst := cloneIssue(src), cloneIssue(dst)
+	ev := ChangeEvent{Workspace: src.Workspace, IssueIDs: []string{srcID, dstID}, Kind: ChangeMerged, Severity: dst.Severity}
+	s.mu.Unlock()
+	s.emit(ev)
+	return outSrc, outDst, true
 }
 
 func (s *Store) appendLocked(iss *Issue, svc ServiceInfo, ev EventRef, now time.Time) Result {
@@ -356,17 +442,22 @@ func (s *Store) ApplyDecision(id string, generation uint64, upd DecisionUpdate, 
 		return Issue{}, ApplyMissing
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	iss, ok := s.byID[id]
 	if !ok {
+		s.mu.Unlock()
 		return Issue{}, ApplyMissing
 	}
 	if iss.Generation != generation {
-		return cloneIssue(iss), ApplyStale
+		out := cloneIssue(iss)
+		s.mu.Unlock()
+		return out, ApplyStale
 	}
 	if iss.Decision.State == DecisionApplied || iss.Decision.State == DecisionFallback {
-		return cloneIssue(iss), ApplySettled
+		out := cloneIssue(iss)
+		s.mu.Unlock()
+		return out, ApplySettled
 	}
+	prev := iss.Severity
 	if upd.State == DecisionApplied {
 		iss.Severity = upd.Severity
 	}
@@ -383,7 +474,23 @@ func (s *Store) ApplyDecision(id string, generation uint64, upd DecisionUpdate, 
 	if !now.IsZero() {
 		iss.Updated = now
 	}
-	return cloneIssue(iss), ApplyWritten
+	var ev *ChangeEvent
+	if iss.Severity != prev {
+		if !now.IsZero() {
+			iss.Changed = now
+		}
+		change := ChangeEvent{
+			Workspace: iss.Workspace, IssueIDs: []string{id}, Kind: ChangeSeverity,
+			Severity: iss.Severity, From: prev, To: iss.Severity,
+		}
+		ev = &change
+	}
+	out := cloneIssue(iss)
+	s.mu.Unlock()
+	if ev != nil {
+		s.emit(*ev)
+	}
+	return out, ApplyWritten
 }
 
 func cloneIssue(iss *Issue) Issue {

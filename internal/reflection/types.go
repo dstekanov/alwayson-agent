@@ -52,6 +52,7 @@ const (
 	toolDeps     = "get_dependencies"
 	toolSearch   = "search_memory"
 	toolRecall   = "recall_memory"
+	toolUsage    = "get_usage"
 	toolSubmit   = "submit_reflection"
 
 	statusUnavailable = "unavailable"
@@ -66,9 +67,10 @@ const (
 	writeUncertain = "uncertain"
 	writeFailed    = "failed"
 
-	triggerScheduled = "scheduled"
-	triggerChange    = "change"
-	triggerManual    = "manual"
+	triggerScheduled   = "scheduled"
+	triggerChange      = "change"
+	triggerManual      = "manual"
+	triggerIssueChange = "issue_change"
 )
 
 // Model is one tool-using conversation turn. Implementations do not call
@@ -85,6 +87,7 @@ type Request struct {
 	Tools           []ToolDecl
 	ForceTool       string
 	MaxOutputTokens int32
+	ThinkingBudget  int32
 }
 
 // Turn is one conversation item.
@@ -121,13 +124,16 @@ type ToolResult struct {
 // omitted usage. ReportedModel is informational. The next request still
 // uses the configured model.
 type Response struct {
-	ReportedModel string
-	Text          string
-	Calls         []ToolCall
-	InputTokens   int
-	OutputTokens  int
-	UsageKnown    bool
-	Raw           any
+	ReportedModel   string
+	Text            string
+	Calls           []ToolCall
+	InputTokens     int
+	OutputTokens    int
+	UsageKnown      bool
+	SplitKnown      bool
+	CandidateTokens int
+	ThinkingTokens  int
+	Raw             any
 }
 
 // Memory is the existing x-ray adapter. RememberOnce is one attempt.
@@ -202,6 +208,7 @@ type HealthRecord struct {
 	MemoryFailed       int
 	MemorySkipped      int
 	MemoryNotAttempted int
+	SummarySource      string
 	Trajectory         []string
 	Duration           time.Duration
 }

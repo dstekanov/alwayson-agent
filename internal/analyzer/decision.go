@@ -12,6 +12,7 @@ import (
 
 	"github.com/dstekanov/alwayson-learn/internal/gemini"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 const (
@@ -271,7 +272,13 @@ func (a *Analyzer) decideOne(ctx context.Context, job decisionJob) {
 		return
 	}
 	reserved := estimateTokens(input)
+	lease, capErr := a.beginUsage(int64(reserved))
+	if capErr != nil {
+		a.settle(job, iss.StartingSeverity, fallbackUpdate(usage.UserMessage(capErr)), time.Since(started))
+		return
+	}
 	if !a.budget.reserve(reserved) {
+		a.releaseUsage(lease)
 		a.settle(job, iss.StartingSeverity, fallbackUpdate(fallbackBudget), time.Since(started))
 		return
 	}
@@ -279,6 +286,7 @@ func (a *Analyzer) decideOne(ctx context.Context, job decisionJob) {
 	result, err := a.decider.Decide(dctx, input)
 	cancel()
 	latency := time.Since(started)
+	a.finishUsage(lease, result, err, latency)
 	if ctx.Err() != nil {
 		a.settle(job, iss.StartingSeverity, fallbackUpdate(fallbackCancelled), latency)
 		return
@@ -308,6 +316,33 @@ func (a *Analyzer) decideOne(ctx context.Context, job decisionJob) {
 		Model:       result.Model,
 		Reason:      "selected choice " + string(result.Severity),
 	}, latency)
+}
+
+func (a *Analyzer) beginUsage(est int64) (usage.Lease, error) {
+	if a == nil || a.usage == nil {
+		return usage.Lease{}, nil
+	}
+	return a.usage.Begin("gemini-decision-1", usage.ComponentDecision, est)
+}
+
+func (a *Analyzer) releaseUsage(lease usage.Lease) {
+	if a != nil && a.usage != nil {
+		a.usage.Release(lease)
+	}
+}
+
+func (a *Analyzer) finishUsage(lease usage.Lease, result ModelResult, err error, latency time.Duration) {
+	if a == nil || a.usage == nil {
+		return
+	}
+	act := usage.Actual{ProviderModel: result.Model, Latency: latency, Err: err != nil}
+	if result.InputTokens != nil && result.OutputTokens != nil {
+		in := int64(*result.InputTokens)
+		out := int64(*result.OutputTokens)
+		think := int64(0)
+		act.Input, act.Output, act.Thinking = &in, &out, &think
+	}
+	a.usage.Finish(lease, act)
 }
 
 func (a *Analyzer) loadHistory(ctx context.Context, iss issue.Issue) []HistoryInput {

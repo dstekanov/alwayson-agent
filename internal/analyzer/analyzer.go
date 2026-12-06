@@ -24,6 +24,7 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/controller"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 	"github.com/dstekanov/alwayson-learn/internal/xray"
 )
 
@@ -69,6 +70,8 @@ type Options struct {
 	Recaller Recaller
 	// RecallTimeout bounds that load. Zero uses 2s.
 	RecallTimeout time.Duration
+	// Usage counts decision attempts. Nil leaves counting off.
+	Usage *usage.Tracker
 }
 
 // Analyzer consumes logged Warnings and dedup summaries.
@@ -95,6 +98,7 @@ type Analyzer struct {
 	recallTimeout  time.Duration
 	recaller       Recaller
 	budget         *tokenBudget
+	usage          *usage.Tracker
 	decisionLog    zerolog.Logger
 	mu             sync.Mutex
 	ctx            context.Context
@@ -168,6 +172,7 @@ func New(opts Options, log zerolog.Logger) (*Analyzer, error) {
 		recallTimeout:  recallTimeout,
 		recaller:       recaller,
 		budget:         newBudget(opts.MaxDecisionRequests, opts.MaxDecisionTokens),
+		usage:          opts.Usage,
 	}, nil
 }
 

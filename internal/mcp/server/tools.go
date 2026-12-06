@@ -12,6 +12,7 @@ import (
 
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 const (
@@ -374,7 +375,10 @@ func parseFields(fields []string, allowed map[string]bool) ([]string, error) {
 }
 
 func matchIssue(iss issue.Issue, q query) bool {
-	if q.status == "closed" || (q.status == "open" && iss.Status == "closed") {
+	if iss.Status == issue.StatusClosed || iss.Status == issue.StatusMerged {
+		return false
+	}
+	if q.status == "closed" || (q.status == "open" && iss.Status != issue.StatusOpen) {
 		return false
 	}
 	if !anyString(q.service, iss.Key.Service) || !eq(q.workspace, iss.Workspace) || !eq(q.cluster, iss.Cluster) {
@@ -519,9 +523,10 @@ func newIssueItem(iss issue.Issue) issueItem {
 		IssueID: iss.ID, Process: iss.Process, IssueRef: iss.Ref(),
 		Workspace: iss.Workspace, Cluster: iss.Cluster, Service: iss.Key.Service,
 		Severity: string(iss.Severity), StartingSeverity: string(iss.StartingSeverity),
-		Status: issue.StatusOpen, EventCount: len(iss.Events), Memory: iss.Memory,
+		Status: iss.Status, EventCount: len(iss.Events), Memory: iss.Memory,
 		Team: iss.Service.Team, FirstSeen: rfc3339(iss.Created), LastSeen: rfc3339(iss.Updated),
-		Events: []issueEvent{},
+		Changed: rfc3339(iss.Changed),
+		Events:  []issueEvent{},
 	}
 	var max int32
 	for _, ev := range iss.Events {
@@ -581,10 +586,10 @@ func openCounts(src IssueSource) map[string]int {
 		return out
 	}
 	for _, iss := range src.List() {
-		if iss.Status == "closed" {
+		if iss.Status == issue.StatusClosed || iss.Status == issue.StatusMerged {
 			continue
 		}
-		out[iss.Cluster+"\x00"+iss.Key.Service]++
+		out[iss.Cluster+"\x00"+issue.ServiceName(iss)]++
 	}
 	return out
 }
@@ -715,11 +720,16 @@ type healthOut struct {
 	Status  string           `json:"status"`
 	Records []map[string]any `json:"records"`
 	Note    string           `json:"note,omitempty"`
+	Live    map[string]any   `json:"live,omitempty"`
 }
 
 func (s *Server) getHealth(_ context.Context, _ *mcp.CallToolRequest, _ healthArgs) (*mcp.CallToolResult, healthOut, error) {
+	live := liveIssues(nil)
+	if s != nil {
+		live = liveIssues(s.src.Issues)
+	}
 	if s == nil || s.src.Health == nil {
-		return nil, healthOut{Status: "unavailable", Records: []map[string]any{}, Note: "reflection health is not configured"}, nil
+		return nil, healthOut{Status: "unavailable", Records: []map[string]any{}, Note: "reflection health is not configured", Live: live}, nil
 	}
 	status, records, note := s.src.Health.Health()
 	if records == nil {
@@ -728,7 +738,43 @@ func (s *Server) getHealth(_ context.Context, _ *mcp.CallToolRequest, _ healthAr
 	if status == "" {
 		status = "unavailable"
 	}
-	return nil, healthOut{Status: status, Records: records, Note: note}, nil
+	return nil, healthOut{Status: status, Records: records, Note: note, Live: live}, nil
+}
+
+func (s *Server) getUsage(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, usage.Snapshot, error) {
+	if s == nil || s.src.Usage == nil {
+		return nil, usage.Snapshot{Note: "usage tracking is not configured", PriceTable: usage.PriceTable, Source: "unavailable", Models: []usage.ModelSnap{}, Capped: []usage.CapEvent{}}, nil
+	}
+	return nil, s.src.Usage.Snapshot(), nil
+}
+
+func liveIssues(src IssueSource) map[string]any {
+	if src == nil {
+		return map[string]any{"status": "unknown"}
+	}
+	counts := map[string]int{"critical": 0, "warning": 0, "info": 0}
+	var changed time.Time
+	open := 0
+	for _, iss := range src.List() {
+		if iss.Status == issue.StatusClosed || iss.Status == issue.StatusMerged {
+			continue
+		}
+		open++
+		if _, ok := counts[string(iss.Severity)]; ok {
+			counts[string(iss.Severity)]++
+		}
+		if iss.Changed.After(changed) {
+			changed = iss.Changed
+		}
+	}
+	out := map[string]any{
+		"status": "known", "open": open,
+		"critical": counts["critical"], "warning": counts["warning"], "info": counts["info"],
+	}
+	if !changed.IsZero() {
+		out["changed"] = changed.UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 func cutPage[T any](items []T, limit, offset int) ([]T, int, int, error) {

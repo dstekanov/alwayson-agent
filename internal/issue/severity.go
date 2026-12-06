@@ -50,6 +50,11 @@ func FromBlast(blast, warningThreshold, criticalThreshold float64) Severity {
 	return Info
 }
 
+// IsHigh reports warning or critical.
+func IsHigh(s Severity) bool {
+	return Rank(s) >= Rank(Warning)
+}
+
 // Rank orders a severity: info=0, warning=1, critical=2.
 // An unknown value ranks as info.
 func Rank(s Severity) int {
