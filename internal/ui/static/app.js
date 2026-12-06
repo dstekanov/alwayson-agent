@@ -1,57 +1,75 @@
-import { getJSON } from './api.js'
-import { renderChat } from './chat.js'
-import { renderDetail } from './detail.js'
-import { el } from './dom.js'
-import { renderEvents } from './events.js'
-import { loadGraph, mountGraph } from './graph.js'
-import { renderBanner, renderHealth } from './health.js'
-import { renderUsage } from './usage.js'
-import { renderIssues } from './issues.js'
+import { api } from './api.js'
+import { mountChat } from './chat.js'
+import { mountDetail } from './detail.js'
+import { mountEvents } from './events.js'
+import { mountGraph } from './graph.js'
+import { renderBanner } from './health.js'
+import { mountIssues } from './issues.js'
+import { mountUsage } from './usage.js'
 
-const view = document.querySelector('#view')
-const banner = document.querySelector('#status')
-let config = { chat: false, voice: false }
-let graph
+const $ = (sel) => document.querySelector(sel)
 
-async function boot() {
-  try {
-    config = await getJSON('/api/config')
-  } catch (err) {
-    banner.textContent = err.message || 'config unavailable'
-  }
-  document.querySelectorAll('nav button').forEach((button) => {
-    button.addEventListener('click', () => show(button.dataset.view))
-  })
-  document.addEventListener('alwayson-open', (event) => {
-    const detail = document.querySelector('#detail')
-    if (detail) detail.replaceChildren(renderDetail(event.detail))
-  })
-  const hash = location.hash.replace('#', '').split('?')[0]
-  renderBanner(banner)
-  show(hash || 'graph')
+function parseHash() {
+  const raw = (location.hash || '#').slice(1)
+  const i = raw.indexOf('?')
+  let view = (i >= 0 ? raw.slice(0, i) : raw) || 'graph'
+  if (view === 'health' || view === 'chat') view = 'graph'
+  const qs = i >= 0 ? raw.slice(i + 1) : ''
+  return { view, qs }
 }
 
-async function show(name) {
-  document.querySelectorAll('nav button').forEach((button) => {
-    button.classList.toggle('on', button.dataset.view === name)
-  })
-  if (name === 'events') return renderEvents(view)
-  if (name === 'issues') return renderIssues(view)
-  if (name === 'health') return renderHealth(view)
-  if (name === 'usage') return renderUsage(view)
-  if (name === 'chat') return renderChat(view, config)
-  view.replaceChildren(el('p', null, 'Loading catalog…'))
-  try {
-    graph = graph || await loadGraph(false)
-  } catch (err) {
-    view.replaceChildren(el('p', { class: 'note' }, err.message || 'catalog unavailable'))
-    return
-  }
-  const wrap = el('div', { class: 'graph-wrap' })
-  const detail = el('div', { id: 'detail' })
-  detail.append(renderDetail(null))
-  view.replaceChildren(wrap, detail)
-  mountGraph(wrap, graph, (node) => detail.replaceChildren(renderDetail(node)))
+function writeHash(view, qs) {
+  const next = qs ? '#' + view + '?' + qs : '#' + view
+  if (location.hash !== next) history.replaceState(null, '', next)
 }
 
-boot()
+async function main() {
+  const config = await api.config().catch(() => ({ chat: false, voice: false }))
+  $('#meta').textContent = [config.workspace, config.version].filter(Boolean).join(' · ')
+
+  const detail = mountDetail($('#detail'))
+  const views = {
+    graph: mountGraph($('#view-graph'), {
+      onService: (name) => detail.service(name),
+      onHash: (qs) => {
+        if ($('#view-graph').classList.contains('active')) writeHash('graph', qs)
+      },
+    }),
+    events: mountEvents($('#view-events'), { onService: (name) => detail.service(name) }),
+    issues: mountIssues($('#view-issues'), { onIssue: (id) => detail.issue(id) }),
+    usage: mountUsage($('#view-usage')),
+  }
+  mountChat($('#chat'), config, {
+    onIssue: (id) => detail.issue(id),
+    onService: (name) => {
+      detail.service(name)
+      if (views.graph.applyHash) views.graph.applyHash('q=' + encodeURIComponent(name))
+    },
+  })
+
+  const show = (name) => {
+    if (!views[name]) name = 'graph'
+    document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === name))
+    document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name))
+    views[name].load()
+    const qs = name === 'graph' && views.graph.hashQuery ? views.graph.hashQuery() : ''
+    writeHash(name, qs)
+  }
+  document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)))
+
+  const initial = parseHash()
+  if (initial.view === 'graph' && initial.qs && views.graph.applyHash) views.graph.applyHash(initial.qs)
+  show(initial.view)
+
+  window.addEventListener('hashchange', () => {
+    const { view, qs } = parseHash()
+    if (view === 'graph' && views.graph.applyHash) views.graph.applyHash(qs)
+    show(view)
+  })
+
+  const health = $('#health')
+  renderBanner(health)
+  setInterval(() => renderBanner(health), 60000)
+}
+
+main()

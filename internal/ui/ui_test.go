@@ -79,8 +79,32 @@ func TestZeroEventGraphStillRendersCatalog(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "/app.js") {
 		t.Fatalf("page %d %s", page.Code, page.Body.String())
 	}
-	if strings.Contains(page.Body.String(), "innerHTML") {
+	html := page.Body.String()
+	if strings.Contains(html, "innerHTML") {
 		t.Fatal("page contains innerHTML")
+	}
+	for _, want := range []string{`id="chat"`, `id="detail"`, `id="health"`, `id="tabs"`, `data-view="graph"`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("missing console chrome %s", want)
+		}
+	}
+	if strings.Contains(html, `data-view="health"`) || strings.Contains(html, `data-view="chat"`) {
+		t.Fatal("health and chat should not be tabs")
+	}
+}
+
+func TestServiceFilterQueryIsAList(t *testing.T) {
+	tools := &captureTools{}
+	mux := http.NewServeMux()
+	Register(mux, Options{Tools: tools})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/issues?service=web-0&status=open", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	svc, ok := tools.args["service"].([]string)
+	if !ok || len(svc) != 1 || svc[0] != "web-0" {
+		t.Fatalf("service = %#v", tools.args["service"])
 	}
 }
 
@@ -190,6 +214,13 @@ func (m *scriptReply) Generate(context.Context, gemini.GenerateRequest) (gemini.
 		return gemini.GenerateResult{Calls: []gemini.FunctionCall{{ID: "c1", Name: "get_dependencies", Args: map[string]any{"name": "web-0", "direction": "down", "depth": float64(1)}}}}, nil
 	}
 	return gemini.GenerateResult{Text: "web-0 depends on `payments`.", ReportedModel: "models/gemini-3-flash-preview"}, nil
+}
+
+type captureTools struct{ args map[string]any }
+
+func (c *captureTools) Call(_ context.Context, _ string, args map[string]any) (map[string]any, error) {
+	c.args = args
+	return map[string]any{"issues": []any{}, "total": 0}, nil
 }
 
 type recordTools struct{ name string }

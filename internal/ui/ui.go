@@ -188,6 +188,10 @@ func queryArgs(q map[string][]string) (map[string]any, error) {
 				return nil, fmt.Errorf("%s must be true or false", key)
 			}
 			args[key] = b
+		case "service", "reason", "namespace", "severity", "outcome", "team", "fields":
+			copied := make([]string, len(vals))
+			copy(copied, vals)
+			args[key] = copied
 		default:
 			if len(vals) > 1 {
 				args[key] = vals

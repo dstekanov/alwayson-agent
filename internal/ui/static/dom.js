@@ -1,26 +1,60 @@
-export function el(tag, attrs, text) {
+export function el(tag, attrs, ...children) {
   const node = document.createElement(tag)
   if (attrs) {
     for (const [key, value] of Object.entries(attrs)) {
       if (value == null || value === false) continue
       if (key === 'class') node.className = value
-      else node.setAttribute(key, String(value))
+      else node.setAttribute(key, value === true ? '' : String(value))
     }
   }
-  if (text != null) node.textContent = text
+  for (const child of children.flat()) {
+    if (child == null || child === false) continue
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)))
+  }
   return node
 }
 
-export function svg(tag, attrs) {
+export function svg(tag, attrs, ...children) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag)
   if (attrs) {
-    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value))
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value == null) continue
+      node.setAttribute(key, String(value))
+    }
+  }
+  for (const child of children.flat()) {
+    if (child == null || child === false) continue
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)))
   }
   return node
 }
 
 export function clear(node) {
   node.replaceChildren()
+}
+
+export function sev(s) {
+  return s ? el('span', { class: 'sev ' + s }, s) : el('span', { class: 'muted' }, '—')
+}
+
+export function ago(iso) {
+  if (!iso) return ''
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return iso
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000))
+  if (s < 60) return s + 's ago'
+  if (s < 3600) return Math.round(s / 60) + 'm ago'
+  if (s < 86400) return Math.round(s / 3600) + 'h ago'
+  return Math.round(s / 86400) + 'd ago'
+}
+
+export function dl(obj) {
+  const out = el('dl')
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || v === null || v === '') continue
+    out.append(el('dt', {}, k), el('dd', {}, typeof v === 'object' ? JSON.stringify(v) : String(v)))
+  }
+  return out
 }
 
 export function arrowIcon() {

@@ -1,8 +1,27 @@
-export async function getJSON(path) {
-  const response = await fetch(path, { headers: { Accept: 'application/json' } })
-  const body = await response.json()
+async function getJSON(path, params = {}) {
+  const q = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    if (Array.isArray(value)) value.forEach((item) => q.append(key, item))
+    else q.set(key, String(value))
+  }
+  const url = q.toString() ? path + '?' + q : path
+  const response = await fetch(url, { headers: { Accept: 'application/json' } })
+  const body = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(body.error || 'request failed')
   return body
+}
+
+export { getJSON }
+
+export const api = {
+  config: () => getJSON('/api/config'),
+  issues: (p) => getJSON('/api/issues', p),
+  events: (p) => getJSON('/api/events', p),
+  services: (p) => getJSON('/api/services', p),
+  health: (p) => getJSON('/api/health', p),
+  graph: (p) => getJSON('/api/graph', p),
+  usage: (p) => getJSON('/api/usage', p),
 }
 
 export async function postChat(messages, onEvent, signal) {

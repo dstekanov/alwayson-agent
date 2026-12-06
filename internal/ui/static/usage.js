@@ -1,46 +1,68 @@
-import { getJSON } from './api.js'
+import { api } from './api.js'
 import { el } from './dom.js'
 
-export async function renderUsage(root) {
-  root.replaceChildren(el('p', null, 'Loading usage…'))
-  let body
-  try {
-    body = await getJSON('/api/usage')
-  } catch (err) {
-    root.replaceChildren(el('p', { class: 'note' }, err.message || 'usage unavailable'))
-    return
-  }
-  const card = el('section', { class: 'card' })
-  card.append(el('h2', null, 'Usage'))
-  if (body.note) card.append(el('p', { class: 'note' }, body.note))
-  const fresh = el('p', { class: 'muted' })
-  const bits = ['source ' + (body.source || 'unknown'), 'price table ' + (body.price_table || 'unknown')]
-  if (body.fresh_at) bits.push('fresh ' + body.fresh_at)
-  if (body.load_error) bits.push(body.load_error)
-  if (body.flush_error) bits.push(body.flush_error)
-  fresh.textContent = bits.join(' · ')
-  card.append(fresh)
-  const models = body.models || []
-  if (!models.length) card.append(el('p', null, 'No model usage recorded yet.'))
-  for (const model of models) card.append(modelBlock(model))
-  const capped = body.capped || []
-  if (capped.length) {
-    card.append(el('h3', null, 'Cap rejections'))
-    for (const item of capped) {
-      card.append(el('p', null, (item.model || '') + ' ' + (item.limit || '') + ' resets ' + (item.reset_at || '')))
+export function mountUsage(root) {
+  const title = el('h2', {}, 'Usage')
+  const status = el('span', { class: 'muted' })
+  const refreshBtn = el('button', { type: 'button', class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh usage' }, '↻')
+  const toolbar = el('div', { class: 'graph-toolbar' }, title, el('div', { class: 'graph-actions' }, status, refreshBtn))
+  const body = el('div', { class: 'usage-body' })
+  const card = el('div', { class: 'graph-card usage-card' }, toolbar, body)
+  root.append(card)
+
+  const load = async () => {
+    try {
+      const data = await api.usage()
+      render(body, data)
+      const n = (data.models || []).length
+      status.textContent = n ? n + ' model' + (n === 1 ? '' : 's') : 'no usage yet'
+    } catch (err) {
+      body.replaceChildren(el('p', { class: 'graph-empty' }, 'Could not load usage: ' + (err.message || 'unavailable')))
+      status.textContent = ''
     }
   }
-  root.replaceChildren(card)
+  refreshBtn.addEventListener('click', load)
+  return { load }
+}
+
+export async function renderUsage(root) {
+  const mounted = mountUsage(root)
+  return mounted.load()
+}
+
+function render(root, data) {
+  const models = data.models || []
+  const kids = []
+  if (data.note) kids.push(el('p', { class: 'usage-note muted' }, data.note))
+  const bits = ['source ' + (data.source || 'unknown'), 'price table ' + (data.price_table || 'unknown')]
+  if (data.fresh_at) bits.push('fresh ' + data.fresh_at)
+  if (data.load_error) bits.push(data.load_error)
+  if (data.flush_error) bits.push(data.flush_error)
+  kids.push(el('p', { class: 'muted' }, bits.join(' · ')))
+  if (!models.length) {
+    kids.push(el('p', { class: 'muted' }, 'No model usage recorded yet.'))
+    root.replaceChildren(...kids)
+    return
+  }
+  for (const model of models) kids.push(modelBlock(model))
+  const capped = data.capped || []
+  if (capped.length) {
+    kids.push(el('h3', { class: 'usage-sub' }, 'Cap rejections'))
+    for (const item of capped) {
+      kids.push(el('p', {}, (item.model || '') + ' ' + (item.limit || '') + ' resets ' + (item.reset_at || '')))
+    }
+  }
+  root.replaceChildren(...kids)
 }
 
 function modelBlock(model) {
   const box = el('section', { class: 'usage-model' })
   const title = model.model + (model.provider_model && model.provider_model !== model.model ? ' (' + model.provider_model + ')' : '')
-  box.append(el('h3', null, title))
+  box.append(el('h3', {}, title))
   const cost = model.cost_status === 'estimated' && model.cost_usd != null
     ? 'estimated $' + Number(model.cost_usd).toFixed(8) + ' (not an invoice)'
     : 'cost ' + (model.cost_status || 'unknown')
-  box.append(el('p', null, [
+  box.append(el('p', {}, [
     (model.requests || 0) + ' requests',
     (model.errors || 0) + ' errors',
     (model.input_tokens || 0) + ' input',

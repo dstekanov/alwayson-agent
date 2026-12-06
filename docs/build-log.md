@@ -1415,5 +1415,100 @@ The request can now keep calling tools until the model stops or the 2 minute dea
 
 The process that was already listening was not restarted, so it still has the old caps until the owner starts it again. A model that never stops calling tools runs until `--chat-timeout`. There is no commit and no push.
 
+## Demo infrastructure — shop
+
+Date: 2026-12-06
+
+### Decision
+
+The agent code stays as it is. The demo is namespace `shop` on the existing kind cluster `alwayson-learn`, with one-replica StatefulSets so the Pod names stay `shop-frontend-0`, `shop-backend-0`, and `shop-postgres-0`. Those names are the catalog keys. An image-pull Warning regards the Pod, and `Lookup` uses that name unchanged.
+
+The X-Ray process on `127.0.0.1:18086` was not stopped. Its maps were copied to `.xray-learn/backup-20261206T175900/` and the session snapshot was copied to `.xray-learn/demo-maps/`. `servicemap` wrote the shop catalog only in the demo directory. A second `serve-snapshots` listens on `127.0.0.1:18087`. There is no `-store-path` and no import into SQLite. The binary remains commit `71259c04`, which is older than instructor tag v2.12.0.
+
+Postgres trust auth is ClusterIP only. The backend's `pg_isready` init container is the startup dependency. The nginx process does not open port 5432. The frontend proxies HTTP to the backend and does not contact PostgreSQL.
+
+The agents on `18110`, `18111`, and `18113` were left running. They watch `alwayson-learn`, so the `shop` namespace stays out of those processes. kubectl's current context stayed `docker-desktop`.
+
+### Observed result
+
+All three pods were Ready on `postgres:16-alpine` and `nginx:1.27-alpine` before the failure. `wget` on the frontend returned the backend page. The backend container had no TCP socket on 5432.
+
+`shop-frontend` was set to `example.invalid/shop-frontend:missing`. The kubelet wrote Warning `Failed` events for Pod `shop-frontend-0`, including `ErrImagePull` and `ImagePullBackOff`, plus an `Unhealthy` readiness event. The demo agent, PID 76565, opened `iss-1` (`Unhealthy`) and `iss-2` (`Failed`). Both started at severity `warning` with blast 0.3. Fact notes were stored in the demo session map. `gemini-decision-1` applied verdict `warning` to `iss-1`. The call for `iss-2` was logged `fallback=stale` because a second event advanced the generation during the request. Reflection on `gemini-3-flash-preview` submitted twice, status `reviewed`, with 3 memory writes on the scheduled pass and 0 on the later `issue_change` pass. Chat called `k8s_resources_list` and `k8s_events_list` and named the missing image and the warning notes.
+
+Restoring the template to `nginx:1.27-alpine` left the existing pod on the missing image until that pod was deleted. The controller then recreated `shop-frontend-0`. It became Ready and served the backend page again. `iss-1` and `iss-2` stayed open. A startup `Unhealthy` event was appended to `iss-1`.
+
+Original checksums after the run:
+
+```text
+e79809d9a60908fb46baa20a2276d89bb97aea5bc2a1edd958510e1e60b651e9  .xray-learn/maps/catalog.graph.gob.gz
+3d1759eae500deb4c3bf623035c17a33e08e346aa800ed048d32d3a371034647  .xray-learn/maps/session.graph.gob.gz
+```
+
+The demo session file grew to 258702 bytes. PIDs 18600, 49764, 22739, 13514, 25475, 17012, and 17032 were still listening. The other lab's ports were still listening.
+
+`/api/graph` returned source `xray` and 6 nodes. `http://127.0.0.1:18087/ui` showed the catalog with 6 nodes and 3 edges. `http://127.0.0.1:18114/` showed both warning issues.
+
+The commands are in `docs/demo-runbook.md`. The demo was left running: X-Ray PID 75026 and alwayson PID 76565.
+
+### Experiment
+
+Change `blast_radius` for `shop-frontend-0` in `deploy/shop/catalog.json`, run `servicemap` with `-snapshot-dir .xray-learn/demo-maps`, and restart only the process on `18087`. The next Warning for that pod name uses the new blast. `.xray-learn/maps/` is not an argument of that command.
+
+### Knowledge check
+
+The demo agent dials `127.0.0.1:18087/mcp`, while the agents on `18110`, `18111`, and `18113` still dial `127.0.0.1:18086/mcp`. Both processes are `xray graph serve-snapshots -writable`. Why does a note written for the shop incident stay out of the original session map?
+
+### Limitations
+
+- `iss-2` has no applied Decision1 verdict. The provider call finished after the issue generation had moved, and the analyzer does not offer another decision for a later occurrence.
+- The StatefulSet reported the restored revision as current while the old pod was still pulling `example.invalid/shop-frontend:missing`. Recovery deleted that pod.
+- The copied session produced `usage search page is full`. Counters for this process started in memory.
+- The running server on `18086` was not flushed by a restart. The backup is the session file already on disk.
+- This X-Ray binary has no tenant endpoint and no `/login` flow. v2.12.0 was compared and not installed.
+- `atecontroller` is still absent. No other cluster was queried.
+- There is no commit and no push. `origin/main` remains `2c14124`.
+
+## UI chrome — match the reference console
+
+Date: 2026-12-06
+
+### Decision
+
+The loopback UI keeps learn's APIs, markdown renderer, voice client, health banner rules, and graph filter tests. The chrome now follows the reference console at `62aaf8a`: four tabs (Graph, Events, Issues, Usage), a persistent health strip, a persistent detail aside, and chat docked on the right. Health and Chat are no longer pages.
+
+`internal/ui/static` was rewritten for that shell. `queryArgs` now passes `service`, `reason`, `namespace`, `severity`, `outcome`, `team`, and `fields` as string lists so `/api/issues?service=web-0` unmarshals into `[]string`. CSP stays `default-src 'self'`. Hover text on the graph is a CSS-positioned line, not an inline `style=` tooltip. Usage still renders the learn snapshot (`rpm`/`tpm`/`rpd`/`vpd`/`cpd`), not the reference window bars.
+
+The demo process on `127.0.0.1:18114` (PID 76565) was not restarted. It still serves the previous binary.
+
+### Observed result
+
+```text
+go test -count=1 ./internal/ui
+go vet ./internal/ui
+node --test internal/ui/static/markdown.test.mjs internal/ui/static/graph.test.mjs internal/ui/static/health.test.mjs
+node --check internal/ui/static/*.js
+make build
+```
+
+`go test` exited 0 (`ok github.com/dstekanov/alwayson-learn/internal/ui 0.710s`), including `TestZeroEventGraphStillRendersCatalog` and `TestServiceFilterQueryIsAList`. Node reported 11 passing tests. `make build` wrote `bin/alwayson`. `GET /` in the test server contains `id="chat"`, `id="detail"`, `id="health"`, and `id="tabs"`, and does not contain `data-view="health"` or `data-view="chat"`.
+
+### Experiment
+
+After a restart of the process that owns `127.0.0.1:18114`, open `http://127.0.0.1:18114/#graph`. Chat should stay on the right while switching Graph / Events / Issues / Usage. Click a service on the graph; the detail aside should open without leaving the graph tab. Old hashes `#health` and `#chat` should land on Graph.
+
+Until that restart, `18114` still serves the tabbed UI that was embedded in PID 76565.
+
+### Knowledge check
+
+The pages are files on disk under `internal/ui/static`, and `GET /` is handled by the same process as `/mcp`. Why does editing `index.html` and refreshing the browser at `18114` still show the previous chrome?
+
+### Limitations
+
+- PID 76565 was not restarted, so the live demo UI is unchanged until the owner asks.
+- Graph hover does not follow the pointer; CSP forbids inline `style` left/top.
+- Usage has no progress bars. The learn `/api/usage` payload does not have the reference `windows` object.
+- Relative event windows (`1h`, `24h`) are converted to RFC3339 in the browser because `get_events` only accepts RFC3339 `since`.
+- There is no commit and no push.
+
 
 

@@ -120,12 +120,12 @@ function inline(text) {
 
 function codeToken(code) {
   if (issueID.test(code)) return issueToken(code)
-  if (serviceID.test(code)) return { tag: 'button', attrs: { type: 'button', class: 'chip service' }, text: code, service: code }
+  if (serviceID.test(code)) return { tag: 'button', attrs: { type: 'button', class: 'chip service md-service' }, text: code, service: code }
   return { tag: 'code', children: [{ tag: '#text', text: code }] }
 }
 
 function issueToken(id) {
-  return { tag: 'button', attrs: { type: 'button', class: 'chip issue' }, text: id, issue: id }
+  return { tag: 'button', attrs: { type: 'button', class: 'chip issue md-issue' }, text: id, issue: id }
 }
 
 function linkToken(raw) {
@@ -142,12 +142,15 @@ function autoToken(raw) {
   return { tag: 'a', attrs: { href, rel: 'noopener noreferrer', target: '_blank' }, children: [{ tag: '#text', text: shown }] }
 }
 
-export function mount(parent, src) {
+export function mount(parent, src, hooks) {
   parent.replaceChildren()
-  for (const node of markdownTree(src)) parent.append(toDOM(node))
+  const wrap = document.createElement('div')
+  wrap.className = 'md'
+  for (const node of markdownTree(src)) wrap.append(toDOM(node, hooks || {}))
+  parent.append(wrap)
 }
 
-function toDOM(node) {
+function toDOM(node, hooks) {
   if (!node || node.tag === '#text') return document.createTextNode(node ? node.text || '' : '')
   const el = document.createElement(node.tag)
   if (node.attrs) {
@@ -157,7 +160,13 @@ function toDOM(node) {
   if (node.tag === 'button' && node.code != null) {
     el.addEventListener('click', () => navigator.clipboard?.writeText(node.code))
   }
-  for (const child of node.children || []) el.append(toDOM(child))
+  if (node.tag === 'button' && node.issue && hooks && typeof hooks.onIssue === 'function') {
+    el.addEventListener('click', () => hooks.onIssue(node.issue))
+  }
+  if (node.tag === 'button' && node.service && hooks && typeof hooks.onService === 'function') {
+    el.addEventListener('click', () => hooks.onService(node.service))
+  }
+  for (const child of node.children || []) el.append(toDOM(child, hooks))
   return el
 }
 
