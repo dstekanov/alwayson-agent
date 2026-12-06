@@ -60,8 +60,18 @@ type Config struct {
 	// ThresholdCritical is the inclusive blast radius that opens a critical issue.
 	// It must be greater than ThresholdWarning. Both are finite values in [0, 1].
 	ThresholdCritical float64
-	serverArgs        stringList
-	headerArgs        stringList
+	// Gemini enables the decision client. False does not read an API key.
+	Gemini bool
+	// GeminiAuth is apikey, adc, or auto. Only apikey can call the Decisions API.
+	GeminiAuth string
+	// DecisionModel is the Decisions model id. The only accepted value is gemini-decision-1.
+	DecisionModel string
+	// DecisionsSeverity asks the model to score a new issue. False keeps the starting rank.
+	DecisionsSeverity bool
+	// DecisionTimeout bounds one Decisions call. Zero uses 20s.
+	DecisionTimeout time.Duration
+	serverArgs      stringList
+	headerArgs      stringList
 }
 
 // Default returns flag defaults. SkipInfo is on so Normal adds stay out of
@@ -80,6 +90,10 @@ func Default() Config {
 		XRayMemoryMap:     "session",
 		ThresholdWarning:  0.2,
 		ThresholdCritical: 0.5,
+		GeminiAuth:        "apikey",
+		DecisionModel:     "gemini-decision-1",
+		DecisionsSeverity: true,
+		DecisionTimeout:   20 * time.Second,
 	}
 }
 
@@ -127,6 +141,16 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 		"Inclusive blast radius that opens a warning issue. Default 0.2. A known radius below this is remembered and does not open an issue.")
 	fs.Float64Var(&c.ThresholdCritical, "threshold-critical", c.ThresholdCritical,
 		"Inclusive blast radius that opens a critical issue. Default 0.5. Must be greater than --threshold-warning.")
+	fs.BoolVar(&c.Gemini, "gemini", c.Gemini,
+		"Enable the Gemini decision client. Default false. The API key is read from GEMINI_API_KEY and is not logged.")
+	fs.StringVar(&c.GeminiAuth, "gemini-auth", c.GeminiAuth,
+		"Decision auth mode: apikey, adc, or auto. Only apikey calls the Gemini Developer API. adc and auto keep the starting severity.")
+	fs.StringVar(&c.DecisionModel, "decision-model", c.DecisionModel,
+		"Decision model id. The only accepted value is gemini-decision-1.")
+	fs.BoolVar(&c.DecisionsSeverity, "decisions-severity", c.DecisionsSeverity,
+		"Ask gemini-decision-1 to score a new issue. Default true. False keeps the starting severity. Requires --gemini.")
+	fs.DurationVar(&c.DecisionTimeout, "decision-timeout", c.DecisionTimeout,
+		"Timeout for one Decisions call. 0 uses 20s.")
 }
 
 // XRayEnabled reports whether --xray-server names one configured --mcp-server.
@@ -162,6 +186,15 @@ func (c Config) EffectiveDedupMaxKeys() int {
 	return c.DedupMaxKeys
 }
 
+// EffectiveDecisionTimeout returns the per-call decision budget.
+// Zero uses 20s. Validate rejects a negative value.
+func (c Config) EffectiveDecisionTimeout() time.Duration {
+	if c.DecisionTimeout <= 0 {
+		return 20 * time.Second
+	}
+	return c.DecisionTimeout
+}
+
 // EffectiveMCPTimeout returns the per-call MCP budget.
 // Zero and negative values use 15s. Validate rejects negatives.
 func (c Config) EffectiveMCPTimeout() time.Duration {
@@ -194,6 +227,27 @@ func (c *Config) Validate() error {
 	if c.ThresholdWarning >= c.ThresholdCritical {
 		return fmt.Errorf("invalid thresholds: --threshold-warning %v must be below --threshold-critical %v", c.ThresholdWarning, c.ThresholdCritical)
 	}
+	if c.DecisionTimeout < 0 {
+		return fmt.Errorf("invalid --decision-timeout %q (want >= 0)", c.DecisionTimeout.String())
+	}
+	auth := strings.ToLower(strings.TrimSpace(c.GeminiAuth))
+	if auth == "" {
+		auth = "apikey"
+	}
+	switch auth {
+	case "apikey", "adc", "auto":
+	default:
+		return fmt.Errorf("invalid --gemini-auth %q (want apikey, adc, or auto)", c.GeminiAuth)
+	}
+	model := strings.TrimSpace(c.DecisionModel)
+	if model == "" {
+		model = "gemini-decision-1"
+	}
+	if model != "gemini-decision-1" {
+		return fmt.Errorf("invalid --decision-model %q (want gemini-decision-1)", c.DecisionModel)
+	}
+	c.DecisionModel = model
+	c.GeminiAuth = auth
 	return c.validateMCP()
 }
 

@@ -23,7 +23,7 @@ var (
 	issueSortFields = map[string]bool{"severity": true, "last_seen": true, "opened": true, "issue_id": true, "service": true}
 	eventSortFields = map[string]bool{"last_seen": true, "first_seen": true, "series_count": true, "reason": true, "service": true, "uid": true}
 	serviceSorts    = map[string]bool{"name": true, "last_resolved": true, "blast_radius": true, "tier": true, "open_issue_count": true}
-	issueFields     = map[string]bool{"issue_id": true, "process": true, "issue_ref": true, "workspace": true, "cluster": true, "service": true, "severity": true, "starting_severity": true, "status": true, "series_count": true, "event_count": true, "first_seen": true, "last_seen": true, "memory": true, "tier": true, "team": true, "blast_radius": true, "events": true}
+	issueFields     = map[string]bool{"issue_id": true, "process": true, "issue_ref": true, "workspace": true, "cluster": true, "service": true, "severity": true, "starting_severity": true, "status": true, "series_count": true, "event_count": true, "first_seen": true, "last_seen": true, "memory": true, "tier": true, "team": true, "blast_radius": true, "events": true, "decision": true}
 	eventFields     = map[string]bool{"uid": true, "resource_version": true, "namespace": true, "event_name": true, "reason": true, "message": true, "involved_kind": true, "involved_namespace": true, "involved_name": true, "series_count": true, "suppressed_callbacks": true, "service": true, "outcome": true, "memory": true, "workspace": true, "cluster": true, "first_seen": true, "last_seen": true}
 	serviceFields   = map[string]bool{"name": true, "qn": true, "tier": true, "team": true, "blast_radius": true, "downstream": true, "upstream": true, "open_issue_count": true, "cluster": true, "last_resolved": true}
 )
@@ -546,6 +546,24 @@ func newIssueItem(iss issue.Issue) issueItem {
 	if iss.Service.BlastKnown {
 		blast := iss.Service.Blast
 		item.BlastRadius = &blast
+	}
+	if iss.Decision.State != "" {
+		view := decisionView{
+			State: iss.Decision.State, Generation: iss.Decision.Generation,
+			Model: iss.Decision.Model, Fallback: iss.Decision.Fallback,
+		}
+		if iss.Decision.Verdict != "" {
+			view.Verdict = string(iss.Decision.Verdict)
+		}
+		if iss.Decision.Probability.OK {
+			value := iss.Decision.Probability.Value
+			view.Probability = &value
+		}
+		if iss.Decision.Confidence.OK {
+			value := iss.Decision.Confidence.Value
+			view.Confidence = &value
+		}
+		item.Decision = &view
 	}
 	return item
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/analyzer"
 	"github.com/dstekanov/alwayson-learn/internal/config"
 	"github.com/dstekanov/alwayson-learn/internal/controller"
+	"github.com/dstekanov/alwayson-learn/internal/gemini"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/kube"
 	"github.com/dstekanov/alwayson-learn/internal/logger"
@@ -169,6 +170,10 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 		Dur("mcpTimeout", cfg.EffectiveMCPTimeout()).
 		Float64("thresholdWarning", cfg.ThresholdWarning).
 		Float64("thresholdCritical", cfg.ThresholdCritical).
+		Bool("gemini", cfg.Gemini).
+		Str("geminiAuth", cfg.GeminiAuth).
+		Bool("decisionsSeverity", cfg.DecisionsSeverity).
+		Dur("decisionTimeout", cfg.EffectiveDecisionTimeout()).
 		Msg("connected to cluster")
 
 	specs := mcpSpecs(cfg)
@@ -192,16 +197,21 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 		}
 	}()
 	if cfg.XRayEnabled() {
+		decisions, decider, reason := prepareDecider(cfg, log)
 		var err error
 		pipeline, err = analyzer.New(analyzer.Options{
-			Client:    xray.New(sessions, cfg.XRayServer, cfg.XRayMap, cfg.XRayMemoryMap, log),
-			Store:     issues,
-			Events:    eventLog,
-			Services:  services,
-			Workspace: workspace,
-			Cluster:   cluster.Server,
-			Warning:   cfg.ThresholdWarning,
-			Critical:  cfg.ThresholdCritical,
+			Client:          xray.New(sessions, cfg.XRayServer, cfg.XRayMap, cfg.XRayMemoryMap, log),
+			Store:           issues,
+			Events:          eventLog,
+			Services:        services,
+			Workspace:       workspace,
+			Cluster:         cluster.Server,
+			Warning:         cfg.ThresholdWarning,
+			Critical:        cfg.ThresholdCritical,
+			Decider:         decider,
+			Decisions:       decisions,
+			DisabledReason:  reason,
+			DecisionTimeout: cfg.EffectiveDecisionTimeout(),
 		}, log)
 		if err != nil {
 			fmt.Fprintf(stderr, "alwayson: %v\n", err)
@@ -217,6 +227,8 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 			Str("process", pipeline.Process()).
 			Float64("thresholdWarning", cfg.ThresholdWarning).
 			Float64("thresholdCritical", cfg.ThresholdCritical).
+			Bool("decisions", decisions).
+			Str("decisionFallback", reason).
 			Msg("event analyzer started")
 	}
 	var probeWG sync.WaitGroup
@@ -252,6 +264,34 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 		return 1
 	}
 	return 0
+}
+
+// lookupGeminiKey reads GEMINI_API_KEY only after --gemini and apikey auth
+// have both been selected. Tests replace it so the real environment is not read.
+var lookupGeminiKey = func() string {
+	return strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+}
+
+func prepareDecider(cfg config.Config, log zerolog.Logger) (bool, analyzer.Decider, string) {
+	if !cfg.Gemini {
+		return false, nil, "gemini disabled"
+	}
+	if !cfg.DecisionsSeverity {
+		return false, nil, "decisions disabled"
+	}
+	if cfg.GeminiAuth != "apikey" {
+		return false, nil, "decisions unavailable"
+	}
+	key := lookupGeminiKey()
+	if key == "" {
+		return false, nil, "gemini unavailable"
+	}
+	client, err := gemini.New(key, log)
+	if err != nil {
+		log.Warn().Str("component", "gemini").Msg("gemini client unavailable")
+		return false, nil, "gemini unavailable"
+	}
+	return true, analyzer.GeminiDecider{Client: client}, ""
 }
 
 func mcpSpecs(cfg config.Config) []mcpclient.ServerSpec {

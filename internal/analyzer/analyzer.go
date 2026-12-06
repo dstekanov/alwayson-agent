@@ -1,10 +1,12 @@
-// Package analyzer is the single ingest path from a logged Warning to an issue.
+// Package analyzer is the ingest path from a logged Warning to an issue.
 //
 // HandleWarning only enqueues. One goroutine resolves the involved object
 // through the existing x-ray client, remembers an observed fact at most once,
 // and opens or appends an issue when the service and blast radius are both
 // verified. A failed memory write is recorded as degradation and does not
-// block that issue. This process does not call Gemini and does not close issues.
+// block that issue. A second goroutine may ask the decision model about a
+// newly created issue. That call does not close the issue, and a model
+// failure leaves the starting severity in place.
 package analyzer
 
 import (
@@ -49,6 +51,24 @@ type Options struct {
 	Critical     float64
 	Clock        Clock
 	AttemptLimit int
+	// Decider scores a newly created issue. Nil keeps the starting severity.
+	Decider Decider
+	// Decisions enables the model call. False records a fallback and does not call.
+	Decisions bool
+	// DisabledReason is the fallback recorded when Decisions is false.
+	DisabledReason string
+	// DecisionTimeout bounds one model call. Zero uses 20s.
+	DecisionTimeout time.Duration
+	// DecisionQueue is the bound of the decision queue. Zero uses 32.
+	DecisionQueue int
+	// MaxDecisionRequests and MaxDecisionTokens are the process budgets.
+	// Zero uses 32 requests and 50000 tokens.
+	MaxDecisionRequests int
+	MaxDecisionTokens   int
+	// Recaller loads typed history. Nil reads other issues from the store.
+	Recaller Recaller
+	// RecallTimeout bounds that load. Zero uses 2s.
+	RecallTimeout time.Duration
 }
 
 // Analyzer consumes logged Warnings and dedup summaries.
@@ -66,11 +86,20 @@ type Analyzer struct {
 	clock     Clock
 	log       zerolog.Logger
 
-	queue  chan controller.Summary
-	mu     sync.Mutex
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	queue          chan controller.Summary
+	decide         chan decisionJob
+	decider        Decider
+	decisions      bool
+	disabledReason string
+	timeout        time.Duration
+	recallTimeout  time.Duration
+	recaller       Recaller
+	budget         *tokenBudget
+	decisionLog    zerolog.Logger
+	mu             sync.Mutex
+	ctx            context.Context
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
 }
 
 // New builds an analyzer. The caller starts it. Thresholds must be finite,
@@ -95,20 +124,50 @@ func New(opts Options, log zerolog.Logger) (*Analyzer, error) {
 	if process == "" {
 		process = newProcessID()
 	}
+	timeout := opts.DecisionTimeout
+	if timeout <= 0 {
+		timeout = defaultDecisionTimeout
+	}
+	recallTimeout := opts.RecallTimeout
+	if recallTimeout <= 0 {
+		recallTimeout = defaultRecallTimeout
+	}
+	queueSize := opts.DecisionQueue
+	if queueSize <= 0 {
+		queueSize = decisionQueueLength
+	}
+	reason := strings.TrimSpace(opts.DisabledReason)
+	if reason == "" {
+		reason = fallbackDisabled
+	}
+	store := opts.Store
+	recaller := opts.Recaller
+	if recaller == nil {
+		recaller = storeRecaller{store: store}
+	}
 	return &Analyzer{
-		client:    opts.Client,
-		store:     opts.Store,
-		events:    opts.Events,
-		services:  opts.Services,
-		attempts:  newAttemptLedger(opts.AttemptLimit),
-		workspace: strings.TrimSpace(opts.Workspace),
-		cluster:   strings.TrimSpace(opts.Cluster),
-		process:   process,
-		warnTh:    opts.Warning,
-		critTh:    opts.Critical,
-		clock:     opts.Clock,
-		log:       log.With().Str("component", "analyzer").Str("process", process).Logger(),
-		queue:     make(chan controller.Summary, queueLength),
+		client:         opts.Client,
+		store:          store,
+		events:         opts.Events,
+		services:       opts.Services,
+		attempts:       newAttemptLedger(opts.AttemptLimit),
+		workspace:      strings.TrimSpace(opts.Workspace),
+		cluster:        strings.TrimSpace(opts.Cluster),
+		process:        process,
+		warnTh:         opts.Warning,
+		critTh:         opts.Critical,
+		clock:          opts.Clock,
+		log:            log.With().Str("component", "analyzer").Str("process", process).Logger(),
+		decisionLog:    log.With().Str("component", "decision").Str("process", process).Logger(),
+		queue:          make(chan controller.Summary, queueLength),
+		decide:         make(chan decisionJob, queueSize),
+		decider:        opts.Decider,
+		decisions:      opts.Decisions,
+		disabledReason: reason,
+		timeout:        timeout,
+		recallTimeout:  recallTimeout,
+		recaller:       recaller,
+		budget:         newBudget(opts.MaxDecisionRequests, opts.MaxDecisionTokens),
 	}, nil
 }
 
@@ -152,10 +211,14 @@ func (a *Analyzer) Start(ctx context.Context) {
 	runCtx, cancel := context.WithCancel(ctx)
 	a.ctx = runCtx
 	a.cancel = cancel
-	a.wg.Add(1)
+	a.wg.Add(2)
 	go func() {
 		defer a.wg.Done()
 		a.loop(runCtx)
+	}()
+	go func() {
+		defer a.wg.Done()
+		a.decideLoop(runCtx)
 	}()
 }
 
@@ -300,6 +363,7 @@ func (a *Analyzer) ingest(ctx context.Context, s controller.Summary) {
 		Str("memory", a.memoryOf(res.Issue)).
 		Float64("blast_radius", svc.Blast)
 	if res.Created {
+		a.offerDecision(res.Issue)
 		if mem == issue.MemoryStored {
 			ev.Msg("issue opened")
 			return

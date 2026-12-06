@@ -214,6 +214,39 @@ func TestThresholdBounds(t *testing.T) {
 	}
 }
 
+func TestDecisionFlags(t *testing.T) {
+	cfg := Default()
+	if cfg.Gemini || cfg.GeminiAuth != "apikey" || cfg.DecisionModel != "gemini-decision-1" || !cfg.DecisionsSeverity || cfg.DecisionTimeout != 20*time.Second {
+		t.Fatalf("defaults = %+v", cfg)
+	}
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfg.AddFlags(fs)
+	if err := fs.Parse([]string{"--gemini", "--gemini-auth=adc", "--decisions-severity=false", "--decision-timeout=5s"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Gemini || cfg.GeminiAuth != "adc" || cfg.DecisionsSeverity || cfg.EffectiveDecisionTimeout() != 5*time.Second {
+		t.Fatalf("parsed = %+v", cfg)
+	}
+	bad := Default()
+	bad.DecisionModel = "gemini-3.5-flash-lite"
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "decision-model") {
+		t.Fatalf("model error = %v", err)
+	}
+	bad = Default()
+	bad.GeminiAuth = "vertex"
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "gemini-auth") {
+		t.Fatalf("auth error = %v", err)
+	}
+	bad = Default()
+	bad.DecisionTimeout = -time.Second
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "decision-timeout") {
+		t.Fatalf("timeout error = %v", err)
+	}
+}
+
 func TestRejectNegativeResync(t *testing.T) {
 	cfg := Default()
 	cfg.Resync = -time.Second

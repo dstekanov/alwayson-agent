@@ -62,24 +62,35 @@ type issueOut struct {
 }
 
 type issueItem struct {
-	IssueID          string       `json:"issue_id,omitempty"`
-	Process          string       `json:"process,omitempty"`
-	IssueRef         string       `json:"issue_ref,omitempty"`
-	Workspace        string       `json:"workspace,omitempty"`
-	Cluster          string       `json:"cluster,omitempty"`
-	Service          string       `json:"service,omitempty"`
-	Severity         string       `json:"severity,omitempty"`
-	StartingSeverity string       `json:"starting_severity,omitempty"`
-	Status           string       `json:"status,omitempty"`
-	SeriesCount      int32        `json:"series_count,omitempty"`
-	EventCount       int          `json:"event_count,omitempty"`
-	FirstSeen        string       `json:"first_seen,omitempty"`
-	LastSeen         string       `json:"last_seen,omitempty"`
-	Memory           string       `json:"memory,omitempty"`
-	Tier             *int         `json:"tier,omitempty"`
-	Team             string       `json:"team,omitempty"`
-	BlastRadius      *float64     `json:"blast_radius,omitempty"`
-	Events           []issueEvent `json:"events,omitempty"`
+	IssueID          string        `json:"issue_id,omitempty"`
+	Process          string        `json:"process,omitempty"`
+	IssueRef         string        `json:"issue_ref,omitempty"`
+	Workspace        string        `json:"workspace,omitempty"`
+	Cluster          string        `json:"cluster,omitempty"`
+	Service          string        `json:"service,omitempty"`
+	Severity         string        `json:"severity,omitempty"`
+	StartingSeverity string        `json:"starting_severity,omitempty"`
+	Status           string        `json:"status,omitempty"`
+	SeriesCount      int32         `json:"series_count,omitempty"`
+	EventCount       int           `json:"event_count,omitempty"`
+	FirstSeen        string        `json:"first_seen,omitempty"`
+	LastSeen         string        `json:"last_seen,omitempty"`
+	Memory           string        `json:"memory,omitempty"`
+	Tier             *int          `json:"tier,omitempty"`
+	Team             string        `json:"team,omitempty"`
+	BlastRadius      *float64      `json:"blast_radius,omitempty"`
+	Events           []issueEvent  `json:"events,omitempty"`
+	Decision         *decisionView `json:"decision,omitempty"`
+}
+
+type decisionView struct {
+	State       string   `json:"state,omitempty"`
+	Generation  uint64   `json:"generation,omitempty"`
+	Verdict     string   `json:"verdict,omitempty"`
+	Probability *float64 `json:"probability,omitempty"`
+	Confidence  *float64 `json:"confidence,omitempty"`
+	Model       string   `json:"model,omitempty"`
+	Fallback    string   `json:"fallback,omitempty"`
 }
 
 type issueEvent struct {

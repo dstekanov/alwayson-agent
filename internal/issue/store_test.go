@@ -130,6 +130,38 @@ func TestRecordMemoryDoesNotChangeTheCount(t *testing.T) {
 	}
 }
 
+func TestApplyDecisionIsConditionalOnGeneration(t *testing.T) {
+	s := NewStore()
+	now := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	key := Key{Workspace: "ws", Cluster: "c", Service: "web-0", Reason: "LearnHigh", InvolvedKind: "Pod", InvolvedName: "web-0"}
+	opened := s.OpenOrAppend(key, "proc", sampleService(), ref("uid-1", "1", 1, now), Warning, now)
+	if opened.Issue.Generation != 1 || opened.Issue.StartingSeverity != Warning {
+		t.Fatalf("opened = %+v", opened.Issue)
+	}
+	updated, status := s.ApplyDecision(opened.Issue.ID, 1, DecisionUpdate{
+		State: DecisionApplied, Verdict: Info, Severity: Warning,
+		Probability: Measured{Value: 0.2, OK: true}, Confidence: Measured{Value: 0.2, OK: true},
+	}, now.Add(time.Second))
+	if status != ApplyWritten || updated.Severity != Warning || updated.StartingSeverity != Warning {
+		t.Fatalf("status=%v issue=%+v", status, updated)
+	}
+	if updated.StartingSeverity != Warning || updated.Decision.Probability.Value != 0.2 || !updated.Decision.Confidence.OK {
+		t.Fatalf("starting rank changed: %+v", updated)
+	}
+	again, status := s.ApplyDecision(opened.Issue.ID, 1, DecisionUpdate{State: DecisionApplied, Severity: Critical, Verdict: Critical}, now)
+	if status != ApplySettled || again.Severity != Warning {
+		t.Fatalf("second write status=%v severity=%s", status, again.Severity)
+	}
+	appended := s.OpenOrAppend(key, "proc", sampleService(), ref("uid-1", "2", 4, now), Critical, now)
+	if appended.Issue.Generation != 2 || appended.Issue.Severity != Warning || appended.Issue.StartingSeverity != Warning {
+		t.Fatalf("append = %+v", appended.Issue)
+	}
+	late, status := s.ApplyDecision(opened.Issue.ID, 1, DecisionUpdate{State: DecisionApplied, Severity: Critical, Verdict: Critical}, now)
+	if status != ApplyStale || late.Severity != Warning || late.Generation != 2 {
+		t.Fatalf("stale status=%v issue=%+v", status, late)
+	}
+}
+
 func TestConcurrentOpenAndList(t *testing.T) {
 	s := NewStore()
 	now := time.Now()

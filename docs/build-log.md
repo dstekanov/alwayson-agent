@@ -524,3 +524,197 @@ Create one `events.k8s.io/v1` Warning whose `regarding.name` is `web-0` and whos
 
 Stop. Prompt 06 is the Gemini decision model. It needs its own approval.
 
+## Prompt 06 — Gemini decision model
+
+Date: 2026-12-05
+
+### Checkpoint
+
+Prompt 00–05 had no commit. Before this slice, one local commit recorded that tree:
+
+| Item | Recorded value |
+|---|---|
+| Commit | `8be383e573d82096020f0dc98999dce5685c3681` |
+| Subject | Record prompts 00-05 before the Gemini decision slice. |
+| Files | 47 paths: source, tests, `docs/build-log.md`, `go.mod`, `go.sum`, `testdata/xray/catalog.json`, and the agent instructions |
+| Excluded | `bin/alwayson`, `bin/xray`, `.xray-learn/` (model file and graph snapshots) |
+| Remote | none |
+
+The staged diff was reviewed. The only token-like text is the kube test fixture `token: fake` in `internal/kube/client_test.go`, aimed at `https://alpha.example:6443` and `https://beta.example:6443`. No `.env`, pem, kubeconfig file, model file, or lab snapshot was staged. `git config` was not changed. The commit author was supplied for that command from the identity already present on the reference clone's history. No push.
+
+The reference clone remains `62aaf8a03bf51bdeebd91e55744934779d35d4ca`. `agent-engineering-from-scratch ` was not modified.
+
+### Decision
+
+`gemini-decision-1` is called only through the Decisions API, `POST /v1beta/decisions`, as one choice question whose options are `info`, `warning`, and `critical`. The client is `google.golang.org/genai` v1.79.1's interactions client. `genai.NewClient` is not used. That constructor reads `GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, and `GOOGLE_GENAI_USE_VERTEXAI`, and it can select Vertex application-default credentials. This process pins `https://generativelanguage.googleapis.com/`, API version `v1beta`, and an API key passed by the caller. Redirects are refused. SDK retries are set to strategy `none`, so a 500 is one request.
+
+The model call is on a second goroutine with a queue of 32. Ingest still opens the issue before that call. `StartingSeverity` is the blast-threshold rank and is not overwritten. `ApplyDecision` writes only when the issue generation is still the generation that was queued and no decision has been recorded. A new occurrence increments generation and does not enqueue another decision. A result for an older generation is logged as `stale` and does not change severity.
+
+The payload is the struct `DecisionInput`: generation, workspace, service name, team, tier when known, upstream, downstream, reason, involved object, bounded event reason/note/count, and up to eight history rows. A history row is `issue_ref`, `reason`, `object`, and `when` from another issue in this process. It is not an x-ray note body. Derived issue notes and recalled prose are not fields of the struct, so they are not removed by a regular expression. The payload is not logged at any level.
+
+`probability` is `probabilities[choice]`. `confidence` is the provider's confidence. Both must be present, finite, and inside `[0, 1]`. The three probability keys must be exactly the closed set, the values must sum to 1 within 0.001, the choice must be the highest probability with alphabetical tie-break, and confidence must match the selected probability within 0.000001. A missing number stays missing. It is not stored as 0, and confidence is not copied into probability. The local reason, only after that validation, is `selected choice <choice>`. Usage counters are copied only when the response includes them.
+
+Before the call, the process reserves one request and a conservative token estimate (`len(json)/2 + 400`, capped at 8192) against a budget of 32 requests and 50000 input tokens. A failed call and a response with no usage keep that reservation. The visible severity stays at the starting rank when the client is off, the auth mode is not `apikey`, the key is empty, the queue is full, the budget is exhausted, the call times out or is cancelled, or the response is invalid. `issue.Clamp` then allows the stored rank to move by at most one step.
+
+`--gemini` defaults off and does not read `GEMINI_API_KEY`. `--gemini-auth` defaults to `apikey`. `adc` and `auto` record `decisions unavailable` and do not construct a client. `--decisions-severity` defaults on but has no effect until `--gemini` is on. `--decision-model` accepts only `gemini-decision-1`. `--decision-timeout` defaults to 20s.
+
+No Flash-Lite, reflection, chat, or live call was added.
+
+### Observed result
+
+`go test -count=1 ./...`, `go vet ./...`, and `make build` exited 0. `go test -race -count=1` on gemini, analyzer, issue, config, MCP server, and `cmd/alwayson` exited 0. `make test` does not include `-tags live` and does not call Gemini.
+
+```text
+ok  	github.com/dstekanov/alwayson-learn/cmd/alwayson	2.283s
+ok  	github.com/dstekanov/alwayson-learn/internal/analyzer	2.053s
+ok  	github.com/dstekanov/alwayson-learn/internal/config	0.703s
+ok  	github.com/dstekanov/alwayson-learn/internal/controller	3.841s
+ok  	github.com/dstekanov/alwayson-learn/internal/gemini	1.127s
+ok  	github.com/dstekanov/alwayson-learn/internal/issue	0.562s
+ok  	github.com/dstekanov/alwayson-learn/internal/kube	1.591s
+ok  	github.com/dstekanov/alwayson-learn/internal/logger	1.686s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/client	1.925s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/server	2.111s
+ok  	github.com/dstekanov/alwayson-learn/internal/xray	2.657s
+```
+
+The loopback transport test recorded one `POST /v1beta/decisions` for a warning choice. `probability` and `confidence` were both 0.81 and did not share storage. A 500 was one request. A response with no `usage` object left the token pointers nil. A missing probability, a missing confidence, a confidence of 0.2 against a selected probability of 0.81, and the alias `warn` were rejected with empty scores. An equal 0.4 tie between `info` and `warning` accepted only `info`. A redirect was not followed. With `GEMINI_API_KEY=env-secret-key`, `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:1`, and `GOOGLE_GENAI_USE_VERTEXAI=true` set in the test process, the request still used the literal test key and the httptest host. The log did not contain the key or the payload.
+
+Analyzer tests, with trace logging enabled, covered a disabled client, a critical start clamped to warning when the fake choice was `info`, a timeout, an invalid choice, a one-request budget, a one-token budget, a failed request counted against the next issue, a recall blocked on the decision goroutine while a second issue still opened, a generation mismatch that dropped `critical`, a full queue, cancellation, and an append that did not call the decider again. The trace log did not contain the event note `payload-must-stay-out-of-logs`.
+
+Live run on the existing kind cluster and the existing X-Ray at `127.0.0.1:18086`. kubectl's current context was `docker-desktop` before and after. No cluster was created or deleted. The events were deleted. `events.events.k8s.io` in `alwayson-learn` was empty at the end.
+
+```bash
+ALWAYSON_XRAY_URL=http://127.0.0.1:18086/mcp \
+  go test -tags live -count=1 -timeout 6m -v ./internal/analyzer -run 'TestLive'
+```
+
+`TestLiveIssuePipeline` and `TestLiveThresholdExperiment` passed again. With `--gemini` off, `get_issues` now includes `"decision":{"fallback":"gemini disabled","generation":1,"state":"fallback"}`. Severity stayed the blast rank: `web-0` warning, `web` warning, `payments` remembered only.
+
+`TestLiveFakeDecisionDoesNotCallGemini` used a deterministic fake, not the network. Process `21a195abc8743286156650c9c75a10b2`. Event `p06-fake` on `web-0`, series 2 then 4. `get_issues` showed `starting_severity` `warning`, `severity` `critical`, and `decision.verdict` `critical` with probability and confidence both 0.81. The decider was called once. The log had no `generativelanguage.googleapis.com` line. This is local pipeline acceptance. It is not live model acceptance.
+
+Real Gemini remains blocked. No API key was read from the user environment, and no request was sent to Google. The proposed smoke, still waiting for a separate approval, is at most two billed requests and a $0.05 ceiling. At the published paid price of $0.10 per 1M input tokens, the local input cap is far under that ceiling. A fake or loopback response is not a substitute for that approval.
+
+### Code path
+
+A created issue is stored with `Generation` 1 and `Severity` equal to `StartingSeverity`. `offerDecision` either records the fallback immediately or enqueues `{id, generation}`. The decision goroutine re-reads the issue, loads typed history, builds `DecisionInput`, reserves budget, and calls `Decide` with a 20s context. `ApplyDecision` holds the store mutex and writes the clamped severity only for that generation. `get_issues` adds a `decision` object beside the existing `severity` and `starting_severity` fields. Blast radius stays on the issue view and stays out of the decision object.
+
+### Experiment
+
+The timeout and the clamp are the demonstration that the model is not the source of truth. From this directory:
+
+```bash
+go test -count=1 -v ./internal/analyzer -run 'TestFakeDecisionClampsAndLeavesStartingSeverity|TestTimeoutMalformedAndBudgetLeaveTheIssueOpen/timeout'
+```
+
+The clamp test starts from blast 0.5, so the starting rank is `critical`. The fake choice is `info`. The stored severity is `warning`, and `StartingSeverity` is still `critical`. Change `scored(issue.Info, 0.7, 0.4)` to `scored(issue.Critical, 0.7, 0.7)` and the stored severity becomes `critical` as well, while the starting field stays `critical`. The timeout subtest never receives a choice, and both ranks stay `warning`.
+
+To see the same split on the local cluster without a Gemini call, leave `--gemini` off:
+
+```bash
+./bin/alwayson \
+  --context=kind-alwayson-learn \
+  --namespace=alwayson-learn \
+  --mcp-listen=127.0.0.1:0 \
+  --mcp-server=xray=http://127.0.0.1:18086/mcp \
+  --xray-map=catalog \
+  --xray-memory-map=session \
+  --log-format=console --log-level=info
+```
+
+Create one Warning whose `regarding.name` is `web-0` and whose `series.count` is at least 2. `get_issues` shows `severity` and `starting_severity` both `warning`, and `decision.state` `fallback`. Delete the Event afterward. Do not pass `--gemini` until the live model approval names the key, the account, the endpoint, the synthetic event, and the $0.05 ceiling.
+
+### Limitations
+
+- The issue store is still process memory. A restart mints a new process id and starts again at `iss-1`. A decision is not reloaded from x-ray.
+- History is other open issues in this process. X-Ray `recall` is not a decision input. A note that says `Starting severity is warning` can still be stored for a person; it is not copied into `DecisionInput`.
+- An append while a decision is in flight drops that result. The issue keeps the starting rank for the rest of the process, because append does not ask again.
+- With `--gemini` off, every new issue records `decision.state=fallback` and `fallback=gemini disabled`. The visible rank does not change.
+- `go.mod` requires `google.golang.org/genai v1.79.1`. `go mod tidy` did not keep the Vertex ADC libraries, because this slice does not call `genai.NewClient`.
+- The live model call, the credential, and the spend are not accepted yet. Loopback and fake results do not prove a Google response.
+- No reflection, no close, and no merge. Prompt 06 is not committed.
+
+### Next step
+
+Stop. Prompt 07 is the reflection loop. It needs its own approval. A real `gemini-decision-1` call also needs its own approval.
+
+## Prompt 06B — Live Gemini decision verification
+
+Date: 2026-12-05
+
+### Decision
+
+The owner approved one smoke on an authorized account, with synthetic lab data, at most two `gemini-decision-1` requests, and a $0.05 ceiling. The credential was present in the local `.env` file. Its value was not printed. The file is gitignored.
+
+Before the call, the current Decisions API page was read again. A choice answer returns `choice`, `probabilities`, and `confidence` as separate fields. The docs define confidence as the probability of the top outcome, and the pinned SDK comment says the same thing (`p_max`). They do not say the server rejects a response, or that a client must discard the choice, when the two encoded numbers are not identical. The parser no longer returns `ErrInconsistent` for that difference. Both numbers are still stored separately, and both must be present and inside `[0, 1]`. The closed set, the alphabetical tie-break, and the sum-to-1 check stay.
+
+Retries stayed off. The process used the pinned Developer API origin and `models/gemini-decision-1`. No other model was called.
+
+### Observed result
+
+One process, context argument `kind-alwayson-learn`, namespace `alwayson-learn`, X-Ray `127.0.0.1:18086`. kubectl's current context was `docker-desktop` before and after. One synthetic Warning, `p06b-smoke`, reason `LearnDecision`, involved Pod `web-0`, series 2, then series 4. The event was deleted. The namespace's `events.events.k8s.io` list was empty afterward. The listener on `127.0.0.1:18106` was gone.
+
+The provider call logged:
+
+| Field | Value |
+|---|---|
+| Model | `models/gemini-decision-1` |
+| HTTP attempts | 1 |
+| Input tokens | 242 |
+| Output tokens | 0 |
+| Client latency | 290.6 ms |
+| Analyzer latency | 290 ms |
+| Estimated cost | 242 / 1,000,000 × $0.10 = $0.0000242 |
+
+`StartingSeverity` was `warning` (catalog blast 0.4, thresholds 0.2 and 0.5). The model verdict was `info`. `Clamp` did not pull it back: `info` is one rank below `warning`, so the stored severity is `info` and the log says `clamp` false. Probability and confidence were both `0.6207479139967257` in this response. They were recorded as separate fields.
+
+`get_issues` for process `9753e950f9f65969d409f12f07294eda`:
+
+| Field | Value |
+|---|---|
+| `issue_ref` | `9753e950f9f65969d409f12f07294eda/iss-1` |
+| `service` | `web-0` |
+| `starting_severity` | `warning` |
+| `severity` | `info` |
+| `decision.state` | `applied` |
+| `decision.generation` | 1 |
+| `decision.verdict` | `info` |
+| `decision.model` | `models/gemini-decision-1` |
+| `decision.probability` | `0.6207479139967257` |
+| `decision.confidence` | `0.6207479139967257` |
+| `event_count` | 2 |
+| `series_count` | 4 |
+
+The series update from 2 to 4 appended a second occurrence at `2026-12-05T23:37:46Z`. The Gemini client logged one `decisions` line, at `17:37:44`, and no second one. The append did not call the model.
+
+`go test -count=1 ./...` and `go vet ./...` exited 0 after the confidence-check change. Those tests do not call Google.
+
+```text
+ok  	github.com/dstekanov/alwayson-learn/cmd/alwayson	2.466s
+ok  	github.com/dstekanov/alwayson-learn/internal/analyzer	1.640s
+ok  	github.com/dstekanov/alwayson-learn/internal/config	1.742s
+ok  	github.com/dstekanov/alwayson-learn/internal/controller	2.380s
+ok  	github.com/dstekanov/alwayson-learn/internal/gemini	1.809s
+ok  	github.com/dstekanov/alwayson-learn/internal/issue	1.088s
+ok  	github.com/dstekanov/alwayson-learn/internal/kube	0.698s
+ok  	github.com/dstekanov/alwayson-learn/internal/logger	1.905s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/client	2.325s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/server	2.526s
+ok  	github.com/dstekanov/alwayson-learn/internal/xray	2.110s
+```
+
+### Code path
+
+The Warning was deduplicated, resolved to catalog service `web-0`, remembered, and opened at `warning`. The decision worker sent one choice question. The response selected `info`. `Clamp(warning, info)` is `info`. `ApplyDecision` wrote that rank for generation 1 and left `StartingSeverity` at `warning`. The later series count of 4 incremented the generation and did not enqueue another decision.
+
+### Limitations
+
+- This smoke was one request. The approved ceiling was two requests and $0.05. Spend on the published input price was a fraction of a cent. Total tokens were not on the success log; input and output tokens were.
+- In this particular response, probability and confidence were the same number. The client now keeps them when they differ, as long as each is inside `[0, 1]`.
+- The request body was not copied into the log or into this record.
+- No reflection and no Prompt 07.
+
+### Next step
+
+Stop. Prompt 07 needs its own approval.
+

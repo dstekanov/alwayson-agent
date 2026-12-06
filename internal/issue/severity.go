@@ -82,8 +82,8 @@ func Clamp(start, verdict Severity) Severity {
 	return rankSeverity(sr + d)
 }
 
-// Resolve is the Prompt 06 seam. This slice does not call it from the analyzer.
-// A nil hook, or a hook that returns an error, keeps start. A verdict is clamped.
+// Resolve keeps start when the hook is absent or fails, and otherwise clamps.
+// The decision worker calls Clamp directly so a late result can also be dropped.
 func Resolve(start Severity, hook func(Severity) (Severity, error)) Severity {
 	if hook == nil {
 		return start

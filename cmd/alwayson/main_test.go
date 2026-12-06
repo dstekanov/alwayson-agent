@@ -334,6 +334,40 @@ func TestRunMissingKubeconfig(t *testing.T) {
 	}
 }
 
+func TestGeminiADCDoesNotReadTheAPIKey(t *testing.T) {
+	prev := lookupGeminiKey
+	lookupGeminiKey = func() string {
+		t.Fatal("adc auth read GEMINI_API_KEY")
+		return ""
+	}
+	t.Cleanup(func() { lookupGeminiKey = prev })
+	stderr := &lockedBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	code := runUntilCancel(t, ctx, cancel, []string{
+		"--mcp-server=xray=http://127.0.0.1:1/mcp",
+		"--gemini",
+		"--gemini-auth=adc",
+		"--log-format=json",
+	}, stderr, fakeConnect("kind-alwayson-learn"))
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "decisions unavailable") {
+		t.Fatalf("stderr %s", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "generativelanguage.googleapis.com") {
+		t.Fatalf("adc mode dialed the developer API: %s", stderr.String())
+	}
+}
+
+func TestDecisionModelFlagRejectsOtherModels(t *testing.T) {
+	var stderr bytes.Buffer
+	code := run(context.Background(), []string{"--decision-model=gemini-3.5-flash-lite"}, &stderr, failIfCalled(t))
+	if code != 1 || !strings.Contains(stderr.String(), "decision-model") {
+		t.Fatalf("exit %d stderr %s", code, stderr.String())
+	}
+}
+
 func learningEvent(note string) *eventsv1.Event {
 	now := metav1.NowMicro()
 	return &eventsv1.Event{

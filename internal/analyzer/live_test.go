@@ -133,7 +133,55 @@ type liveRig struct {
 	log       *lockedLog
 }
 
+func TestLiveFakeDecisionDoesNotCallGemini(t *testing.T) {
+	decider := &scriptDecider{result: scored(issue.Critical, 0.81, 0.81)}
+	rig := startLiveConfigured(t, 0.2, 0.5, 3*time.Second, Options{Decider: decider, Decisions: true})
+	created := rig.createEvent(t, "p06-fake", "LearnDecision", "web-0", "synthetic decision warning", 2)
+	iss := rig.waitIssue(t, "web-0", "LearnDecision", func(iss issue.Issue) bool {
+		return iss.Decision.State == issue.DecisionApplied && iss.Severity == issue.Critical && iss.StartingSeverity == issue.Warning
+	})
+	calls := decider.Calls()
+	rig.updateSeries(t, created.Name, 4)
+	rig.waitIssue(t, "web-0", "LearnDecision", func(iss issue.Issue) bool {
+		return len(iss.Events) == 2 && maxSeries(iss) == 4
+	})
+	time.Sleep(500 * time.Millisecond)
+	if decider.Calls() != calls {
+		t.Fatalf("append calls = %d, want %d", decider.Calls(), calls)
+	}
+	body := rig.call(t, "get_issues", map[string]any{"service": []any{"web-0"}, "limit": 10})
+	t.Logf("get_issues = %s", mustJSON(body))
+	issues := body["issues"].([]any)
+	var found map[string]any
+	for _, item := range issues {
+		row := item.(map[string]any)
+		if row["issue_id"] == iss.ID {
+			found = row
+		}
+	}
+	if found == nil || found["starting_severity"] != "warning" || found["severity"] != "critical" {
+		t.Fatalf("issue view = %+v", found)
+	}
+	decision, _ := found["decision"].(map[string]any)
+	if decision["state"] != "applied" || decision["verdict"] != "critical" {
+		t.Fatalf("decision view = %+v", decision)
+	}
+	if strings.Contains(rig.log.String(), "generativelanguage.googleapis.com") {
+		t.Fatal("fake decision dialed Gemini")
+	}
+	for _, line := range strings.Split(rig.log.String(), "\n") {
+		if strings.Contains(line, `"component":"decision"`) && strings.Contains(line, "synthetic decision warning") {
+			t.Fatalf("decision log contains the payload: %s", line)
+		}
+	}
+	t.Logf("issue_ref=%s starting=%s severity=%s calls=%d", iss.Ref(), iss.StartingSeverity, iss.Severity, decider.Calls())
+}
+
 func startLive(t *testing.T, warning, critical float64, dedupWindow time.Duration) *liveRig {
+	return startLiveConfigured(t, warning, critical, dedupWindow, Options{})
+}
+
+func startLiveConfigured(t *testing.T, warning, critical float64, dedupWindow time.Duration, extra Options) *liveRig {
 	t.Helper()
 	raw := os.Getenv("ALWAYSON_XRAY_URL")
 	if raw == "" {
@@ -178,6 +226,8 @@ func startLive(t *testing.T, warning, critical float64, dedupWindow time.Duratio
 		Client: client, Store: issues, Events: eventLog, Services: services,
 		Workspace: cluster.Context, Cluster: cluster.Server,
 		Warning: warning, Critical: critical,
+		Decider: extra.Decider, Decisions: extra.Decisions,
+		DecisionTimeout: extra.DecisionTimeout, DisabledReason: extra.DisabledReason,
 	}, log)
 	if err != nil {
 		cancel()

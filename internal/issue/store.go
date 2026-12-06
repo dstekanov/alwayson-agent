@@ -30,6 +30,11 @@ const (
 	MemoryDegraded = "degraded"
 	// MemoryUnwritten means this process has not confirmed a note.
 	MemoryUnwritten = "unwritten"
+
+	// DecisionApplied means one model result was accepted for this generation.
+	DecisionApplied = "applied"
+	// DecisionFallback means the visible severity stayed at the starting rank.
+	DecisionFallback = "fallback"
 )
 
 // Key is the service-incident identity.
@@ -95,8 +100,12 @@ type Issue struct {
 	Events           []EventRef
 	NoteMemory       string
 	Memory           string
-	Created          time.Time
-	Updated          time.Time
+	// Generation starts at 1. It increases only when a new occurrence is stored.
+	// A decision result may be written only when it still names this value.
+	Generation uint64
+	Decision   Decision
+	Created    time.Time
+	Updated    time.Time
 }
 
 // Ref returns process/id, the persisted identity of this incident.
@@ -180,6 +189,7 @@ func (s *Store) OpenOrAppend(key Key, process string, svc ServiceInfo, ev EventR
 		Service:          cloneService(svc),
 		Events:           []EventRef{ev},
 		Memory:           MemoryUnwritten,
+		Generation:       1,
 		Created:          now,
 		Updated:          now,
 	}
@@ -201,6 +211,7 @@ func (s *Store) appendLocked(iss *Issue, svc ServiceInfo, ev EventRef, now time.
 	}
 	iss.Events = append(iss.Events, ev)
 	s.trimEvents(iss)
+	iss.Generation++
 	iss.Updated = now
 	return Result{
 		Issue:    cloneIssue(iss),
@@ -321,6 +332,58 @@ func (s *Store) List() []Issue {
 		out = append(out, cloneIssue(iss))
 	}
 	return out
+}
+
+// ApplyStatus is the result of one conditional decision write.
+type ApplyStatus int
+
+const (
+	// ApplyWritten means this call recorded the decision.
+	ApplyWritten ApplyStatus = iota
+	// ApplyStale means the issue generation moved before the write.
+	ApplyStale
+	// ApplySettled means a decision was already recorded.
+	ApplySettled
+	// ApplyMissing means the id is not in this store.
+	ApplyMissing
+)
+
+// ApplyDecision records a decision only when generation is still current and
+// no decision has been recorded. It does not change StartingSeverity.
+// A fallback leaves Severity at the rank already stored.
+func (s *Store) ApplyDecision(id string, generation uint64, upd DecisionUpdate, now time.Time) (Issue, ApplyStatus) {
+	if s == nil || (upd.State != DecisionApplied && upd.State != DecisionFallback) {
+		return Issue{}, ApplyMissing
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	iss, ok := s.byID[id]
+	if !ok {
+		return Issue{}, ApplyMissing
+	}
+	if iss.Generation != generation {
+		return cloneIssue(iss), ApplyStale
+	}
+	if iss.Decision.State == DecisionApplied || iss.Decision.State == DecisionFallback {
+		return cloneIssue(iss), ApplySettled
+	}
+	if upd.State == DecisionApplied {
+		iss.Severity = upd.Severity
+	}
+	iss.Decision = Decision{
+		State:       upd.State,
+		Generation:  generation,
+		Verdict:     upd.Verdict,
+		Confidence:  upd.Confidence,
+		Probability: upd.Probability,
+		Model:       upd.Model,
+		Fallback:    upd.Fallback,
+		Reason:      upd.Reason,
+	}
+	if !now.IsZero() {
+		iss.Updated = now
+	}
+	return cloneIssue(iss), ApplyWritten
 }
 
 func cloneIssue(iss *Issue) Issue {
