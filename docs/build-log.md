@@ -1468,6 +1468,44 @@ The demo agent dials `127.0.0.1:18087/mcp`, while the agents on `18110`, `18111`
 - `atecontroller` is still absent. No other cluster was queried.
 - There is no commit and no push. `origin/main` remains `2c14124`.
 
+## Demo follow-up — shop-backend image
+
+Date: 2026-12-06, 13:39–13:40 `-06:00`
+
+### Decision
+
+No agent code changed. The already restarted demo process, PID 28198 on `127.0.0.1:18114`, watched a second image failure. The target was `shop-backend`, which had no open issue. The command was `set image statefulset/shop-backend shop-backend=example.invalid/shop-backend:missing` on context `kind-alwayson-learn`. The embedder on `127.0.0.1:18091` was up. The Kubernetes and GitHub MCP ports were not. kubectl's current context stayed `docker-desktop`.
+
+### Observed result
+
+| Time | What arrived | Agent |
+|---|---|---|
+| 13:39:03 | `Failed` and `ErrImagePull` for `shop-backend-0` | `iss-3` opened at warning, blast 0.45. The second event appended before the decision returned. `gemini-decision-1` took 364 ms and was logged `fallback=stale`. Severity stayed warning. |
+| 13:39:06 | Frontend readiness `Unhealthy`, HTTP 502 | Appended to existing `iss-1`. No new decision. The frontend proxies to the backend. |
+| 13:39:29 | `ImagePullBackOff` | Appended to `iss-3`. No new decision. |
+| 13:39:48 | | Reflection `issue_change` for `iss-3`, model `gemini-3-flash-preview`, prompt `p07-1`. |
+| 13:39:54 | Backend readiness `Unhealthy`, one event | `iss-4` opened at warning. Decision applied `critical` in 177 ms, probability 0.5502153328304473, clamp false. |
+| 13:40:01 | | First reflection pass finished `stale`, 5 requests, 17404 in / 2398 out, `memory_written` 0. `iss-4` had opened during the pass. |
+| 13:40:46 | | Second reflection pass for `iss-4`. |
+| 13:40:56 | | Finished `stale`, 4 requests, 13840 in / 1874 out, `memory_written` 0. Trajectory: valid submit, `write omitted`. |
+
+The template was restored to `nginx:1.27-alpine` and `shop-backend-0` was deleted. At the check, all three pods were Ready. The four issues stayed open. The narrative and the two diagrams are in `docs/learning-session-shop-demo.md`.
+
+### Experiment
+
+Repeat the image change only after `iss-3` is gone from this process, which means a restart, because this process will not decide `Failed` for `shop-backend-0` again. A new reason on a service with no open issue is what gets one applied verdict.
+
+### Knowledge check
+
+`ImagePullBackOff` arrived 26 seconds after `iss-3` was opened. Why did that event not call `gemini-decision-1` again?
+
+### Limitations
+
+- The pull issue has no applied verdict. Two `Failed` notes arrived in the same second.
+- Both reflection passes wrote nothing. The first overlapped the creation of `iss-4`.
+- Chat was not exercised. Ports `18096` and `18097` were closed, and the GitHub token was not in this process.
+- This note is not a course submission.
+
 ## UI chrome — match the reference console
 
 Date: 2026-12-06

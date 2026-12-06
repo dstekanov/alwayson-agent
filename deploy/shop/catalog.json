@@ -1,0 +1,70 @@
+{
+  "entries": [
+    {
+      "name": "web-0",
+      "kind": "Service",
+      "text": "Service web-0 is the learning web pod. It calls payments when a request needs a charge.",
+      "attrs": {
+        "tier": "1",
+        "team": "learn",
+        "blast_radius": "0.4"
+      },
+      "calls": ["payments"]
+    },
+    {
+      "name": "payments",
+      "kind": "Service",
+      "text": "Service payments settles a charge for the learning catalog.",
+      "attrs": {
+        "tier": "2",
+        "team": "learn",
+        "blast_radius": "0.1"
+      }
+    },
+    {
+      "name": "web",
+      "kind": "Service",
+      "text": "Service web is a different frontend from the web-0 pod.",
+      "attrs": {
+        "tier": "3",
+        "team": "learn",
+        "blast_radius": "0.2"
+      }
+    },
+    {
+      "name": "shop-frontend-0",
+      "kind": "Service",
+      "text": "Pod shop-frontend-0 proxies HTTP to shop-backend-0. Its init container waits until Service shop-backend answers. The nginx process does not contact PostgreSQL.",
+      "attrs": {
+        "tier": "3",
+        "team": "shop",
+        "namespace": "shop",
+        "blast_radius": "0.30"
+      },
+      "calls": ["shop-backend-0"]
+    },
+    {
+      "name": "shop-backend-0",
+      "kind": "Service",
+      "text": "Pod shop-backend-0 serves HTTP with nginx. Its init container runs pg_isready against shop-postgres-0 and then exits. The nginx process does not open a PostgreSQL connection.",
+      "attrs": {
+        "tier": "2",
+        "team": "shop",
+        "namespace": "shop",
+        "blast_radius": "0.45"
+      },
+      "calls": ["shop-postgres-0"]
+    },
+    {
+      "name": "shop-postgres-0",
+      "kind": "Service",
+      "text": "Pod shop-postgres-0 is the shop database. It accepts connections from inside the cluster. It does not call the other shop pods.",
+      "attrs": {
+        "tier": "1",
+        "team": "shop",
+        "namespace": "shop",
+        "blast_radius": "0.80"
+      }
+    }
+  ]
+}

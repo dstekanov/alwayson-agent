@@ -2,6 +2,8 @@
 
 Як спрацював локальний прогін на `kind-alwayson-learn`, namespace `shop`. UI агента: `http://127.0.0.1:18114/`. Демо X-Ray: `http://127.0.0.1:18087/`.
 
+Перша частина нижче описує зрив `shop-frontend` і ручну подію `LearnDecision`. Друге демо, зрив `shop-backend` о 13:39, записане в кінці файлу. Номери `iss-1`…`iss-4` у тій частині належать процесу, перезапущеному о 13:15 (PID 28198). Таблиця номерів на початку належить попереднім процесам.
+
 ## Номери issue
 
 Номер `iss-1` живе лише в пам’яті одного процесу. Каталог, severity і reason від номера не залежать. Перший процес побачив спочатку `Unhealthy`, тому в нього `iss-1` був readiness, а `iss-2` був зрив pull. Той процес зупинили. Поточний процес прочитав ті самі події з API в іншому порядку.
@@ -144,3 +146,103 @@ kubectl --context kind-alwayson-learn -n shop delete event.events.k8s.io shop-de
 ```
 
 Видалення події не закриває issue в пам’яті процесу.
+
+## Друге демо: зрив shop-backend
+
+Дата: 2026-12-06, 13:39–13:40 за місцевим часом (`-06:00`). Процес `28198` на `127.0.0.1:18114` уже працював і дивився namespace `shop`. Embedder `nomic-embed-text` слухав `127.0.0.1:18091`, тож факти і нотатки issue записались у демо-карту `session`. Kubernetes MCP і GitHub MCP не слухали. Чат у цьому прогоні не викликався.
+
+Образ:
+
+```bash
+kubectl --context kind-alwayson-learn -n shop set image \
+  statefulset/shop-backend \
+  shop-backend=example.invalid/shop-backend:missing
+```
+
+Після спостереження шаблон повернули на `nginx:1.27-alpine` і видалили `shop-backend-0`. На момент перевірки всі три поди були Ready: frontend і backend на `nginx:1.27-alpine`, postgres на `postgres:16-alpine`. Чотири issue лишились open.
+
+### Що видно на Issues
+
+| Issue | Сервіс | Reason | Події | Старт | Після рішення |
+|---|---|---|---|---|---|
+| `iss-1` | `shop-frontend-0` | `Unhealthy` | 2 | `warning`, blast `0.30` | `critical`, applied ще на рестарті; `502` лише дописався |
+| `iss-2` | `shop-frontend-0` | `Failed` | 3 | `warning` | рішення немає: пачка з рестарту була `stale` ще до HTTP |
+| `iss-3` | `shop-backend-0` | `Failed` | 3 | `warning`, blast `0.45` | виклик був, результат `stale`, severity лишилась `warning` |
+| `iss-4` | `shop-backend-0` | `Unhealthy` | 1 | `warning`, blast `0.45` | `critical`, applied, probability `0.55` |
+
+`iss-3` і `iss-4` це нове демо. `iss-1` і `iss-2` вже існували. Другий `Unhealthy` на frontend з’явився через це демо: nginx frontend проксує HTTP на backend, і поки новий под backend не слухав порт 80, kubelet записав `HTTP probe failed with statuscode: 502`.
+
+### Чому пауза не всередині агента
+
+Агент відкриває issue в ту саму секунду, коли watch приносить першу Warning. Далі kubelet сам розтягує стани pull.
+
+```mermaid
+sequenceDiagram
+  participant Kubelet
+  participant Agent as alwayson :18114
+  participant XRay as X-Ray :18087
+  participant Decision as gemini-decision-1
+  participant Reflect as reflection
+
+  Note over Kubelet: 13:39:03
+  Kubelet->>Agent: Failed, shop-backend-0
+  Kubelet->>Agent: ErrImagePull, той самий reason
+  Agent->>XRay: remember обидва факти
+  Agent->>Agent: iss-3 відкрито, потім occurrence 2
+  Agent->>Decision: один виклик для generation 1
+  Decision-->>Agent: 364 мс, generation уже 2, stale
+
+  Note over Kubelet: 13:39:06
+  Kubelet->>Agent: Unhealthy 502, shop-frontend-0
+  Agent->>Agent: допис до iss-1, рішення не ставиться в чергу
+
+  Note over Kubelet: 13:39:29, пауза 26 с
+  Kubelet->>Agent: ImagePullBackOff
+  Agent->>Agent: допис до iss-3, occurrence 3
+
+  Note over Reflect: 13:39:48
+  Agent->>Reflect: issue_change, iss-3, обхід debounce
+
+  Note over Kubelet: 13:39:54
+  Kubelet->>Agent: Unhealthy, shop-backend-0, одна подія
+  Agent->>XRay: remember
+  Agent->>Decision: iss-4, generation 1
+  Decision-->>Agent: 177 мс, verdict critical, applied
+
+  Note over Reflect: 13:40:01 і 13:40:56
+  Reflect-->>Agent: обидва проходи stale, memory_written 0
+```
+
+Той самий розрив на шкалі:
+
+```mermaid
+flowchart LR
+  A["13:39:03<br/>Failed + ErrImagePull<br/>iss-3 stale"]
+  B["13:39:06<br/>frontend 502<br/>допис до iss-1"]
+  C["13:39:29<br/>ImagePullBackOff<br/>допис до iss-3"]
+  D["13:39:54<br/>backend Unhealthy<br/>iss-4 applied critical"]
+  A --> B --> C --> D
+```
+
+`Failed` і `ErrImagePull` мають різні тексти, тому dedup їх не ховає. Обидва reason однакові (`Failed`), тож це один ключ інциденту: сервіс, reason, involved Pod. Перша подія створює issue і ставить у чергу один виклик `gemini-decision-1`. Друга, в ту саму секунду, збільшує generation. Відповідь моделі для generation 1 відкидається, навіть якщо HTTP уже завершився. Саме це сталось з `iss-3`: модель відповіла за 364 мс, а severity лишилась стартова `warning`.
+
+`ImagePullBackOff` прийшов через 26 секунд. Це вже інший текст, але той самий reason, тож знову лише допис. Нового виклику рішення немає.
+
+`Unhealthy` це інший reason, тому новий issue. Подія одна, generation не зрушила, clamp дозволив один крок `warning` → `critical`. `clamp` у логу `false`, бо вердикт і збережена severity збігаються.
+
+### Reflection під час рухомого знімка
+
+Обидва проходи йшли на `gemini-3-flash-preview`, промпт `p07-1`, тригер `issue_change`. Warning обходить паузу між проходами, тому створення `iss-3` не чекало хвилину.
+
+| Прохід | Вікно | Запити | Токени in / out | Підсумок |
+|---|---|---|---|---|
+| 1, через `iss-3` | 13:39:48–13:40:01 | 5, 12 викликів інструментів | 17404 / 2398 | `stale`, записів у пам’ять 0 |
+| 2, через `iss-4` | 13:40:46–13:40:56 | 4, 8 викликів інструментів | 13840 / 1874 | `stale`, записів у пам’ять 0 |
+
+Перший прохід уже йшов, коли о 13:39:55 відкрився `iss-4`. Перед записом нотаток reflection ще раз знімає відкриті issue. Відбиток не збігся зі знімком на старті, тож `remember` для цього проходу пропущено. Другий прохід теж завершився `stale` і `memory_written` 0. У його траєкторії submit валідний, а запропоновані записи позначені `write omitted`. Нової Warning між 13:40:46 і 13:40:56 у логу немає.
+
+Текст другого підсумку: чотири відкриті issue, два critical `Unhealthy` і два warning `Failed`, і що `shop-frontend-0` залежить від `shop-backend-0`.
+
+### Що це показує порівняно з лекцією
+
+У лектора `first_seen` і час applied-вердикта були однією секундою, а наступні pull-події дописувались пізніше. Тут та сама механіка, з однією різницею в першій парі подій. `Failed` і `ErrImagePull` прийшли в одну секунду, тому вердикт pull-issue не сів. Окрема readiness-подія через 51 секунду сіла, бо була одна. Пауза, яку видно в UI між рядками, це розклад kubelet. Обробити вже доставлену Warning агент встигає швидше ніж за секунду.

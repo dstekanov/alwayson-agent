@@ -2,9 +2,17 @@
 
 Learning implementation of the always-on agent, plus a read-only Kubernetes and GitHub MCP investigation. This report is original. It does not include course slides.
 
+## Status on 2026-12-06
+
+[2c14124](https://github.com/dstekanov/alwayson-agent/commit/2c141246d32b) contains the read-only Kubernetes and GitHub MCP work. The shop demo is `deploy/shop/`, [demo-runbook.md](demo-runbook.md), and [learning-session-shop-demo.md](learning-session-shop-demo.md).
+
+`kind-alwayson-learn` answers `/readyz` with `ok`. Namespace `shop` is running `shop-frontend-0`, `shop-backend-0`, and `shop-postgres-0`. The demo agent is `http://127.0.0.1:18114/`. Its X-Ray is `http://127.0.0.1:18087/mcp`, a second `serve-snapshots` process. The original maps in `.xray-learn/maps/` were not modified. Commands and the image-pull result are in [demo-runbook.md](demo-runbook.md).
+
+The cluster still has no `atecontroller` workload. The public `v1.0.1` image comparison below is unchanged. No other cluster was queried.
+
 ## References
 
-- This repo, published HEAD: [3bc052b](https://github.com/dstekanov/alwayson-agent/commit/3bc052b). Prompt 16 is not in that commit. It is uncommitted, for review.
+- This repo, published HEAD: [2c14124](https://github.com/dstekanov/alwayson-agent/commit/2c141246d32b) on `origin/main`.
 - Reference implementation: [triageagent-dev/alwayson 62aaf8a](https://github.com/triageagent-dev/alwayson/commit/62aaf8a03bf51bdeebd91e55744934779d35d4ca).
 - Kubernetes MCP server v0.1.3: [containers/kubernetes-mcp-server](https://github.com/containers/kubernetes-mcp-server/releases/tag/v0.1.3).
 - GitHub MCP server 2.3.0, commit `c6b62954c062b3ad779f4e208716e09cb4a723e0`: [github/github-mcp-server](https://github.com/github/github-mcp-server/releases/tag/v2.3.0).
@@ -76,7 +84,7 @@ One Warning, `p16-web0`, reason `LearnRestart`, regarding Pod `web-0`, series co
 
 Both external servers connected. Kubernetes listed 14 read-only tools on protocol `2025-11-25`. GitHub listed 14 read-only tools on protocol `2026-07-28`.
 
-`pods_list_in_namespace` for `alwayson-learn` returned an empty list. `nodes_top` returned `metrics API is not available`. The cluster node, read with kubectl, is `alwayson-learn-control-plane`. No pod image in the cluster is `atecontroller`. The images present are the kind node images (`registry.k8s.io` and `docker.io/kindest`).
+`pods_list_in_namespace` for `alwayson-learn` returned an empty list. `nodes_top` returned `metrics API is not available`. The cluster node, read with kubectl, is `alwayson-learn-control-plane`. No pod image in the cluster is `atecontroller`. At the time of that call the images present were the kind node images (`registry.k8s.io` and `docker.io/kindest`). The later shop demo added `nginx:1.27-alpine` and `postgres:16-alpine` in namespace `shop`. Namespace `alwayson-learn` still has no application pods.
 
 Chat, model `gemini-3-flash-preview`, called `k8s_pods_list_in_namespace`, `github_get_latest_release`, and `github_get_file_contents`. It answered that `alwayson-learn` has no atecontroller pod, the latest release tag is `v1.0.1`, and the release doc lists `ate-idp-server`, `ateapi`, `atecontroller`, `atelet`, `atenet`, `ateworker-gvisor`, `ateworker-microvm`, `kubernetes-secrets`, `objectstore-plugin`, `podcertcontroller`, and `envoy-dataplane` under `ghcr.io/agent-substrate/substrate/<image>:<tag>`. That answer matches the file. The call used 9523 input tokens and 1272 output tokens.
 
@@ -112,4 +120,4 @@ After `llama-server` 0.9.0 was started again on `127.0.0.1:18091` with the exist
 - The learning kubeconfig user is cluster-admin. The MCP config narrows the context and denies Secret. It is not a view ServiceAccount.
 - An uncommitted edit that dropped the reflection deadlines was reviewed and taken back out. The 5 minute pass timeout and the 2 minute call timeout stay.
 - Voice was not given a new microphone session.
-- Nothing here was pushed or submitted.
+- The MCP commit `2c14124` is on `origin/main`. The shop demo is recorded in `docs/demo-runbook.md` and `docs/learning-session-shop-demo.md`. Nothing in this report was submitted as a course assignment.

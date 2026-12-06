@@ -4,13 +4,19 @@ A Go learning build of an always-on Kubernetes events agent. This repository is 
 
 The process watches `events.k8s.io/v1`, deduplicates repeated warnings, opens an in-memory issue, asks `gemini-decision-1` for a severity, and can run a reflection pass. A loopback UI shows the catalog, events, issues, health, usage, and chat. Configuration is flags. Logs go to stderr.
 
+## Demo
+
+The shop demo is three StatefulSets in namespace `shop` on kind cluster `alwayson-learn`. Pod names `shop-frontend-0`, `shop-backend-0`, and `shop-postgres-0` are the catalog names, because an image-pull Warning names the Pod. The demo X-Ray is a second `serve-snapshots` process on `127.0.0.1:18087`. The agent UI is `http://127.0.0.1:18114/`. The X-Ray graph is `http://127.0.0.1:18087/ui`.
+
+Commands, versions, the image failure, and the recovery are in [docs/demo-runbook.md](docs/demo-runbook.md). The build record is [docs/build-log.md](docs/build-log.md).
+
 ## Run
 
 ```bash
 make build
 ```
 
-`GEMINI_API_KEY` is read from the environment when `--gemini` or chat is on. It is not a flag and it is not logged.
+`GEMINI_API_KEY` is read from the environment when `--gemini` or chat is on. It is not a flag and it is not logged. A server named `github` also reads `GITHUB_PERSONAL_ACCESS_TOKEN` from the environment.
 
 For a reflection pass that has submitted in this lab, set the model explicitly:
 
@@ -24,14 +30,12 @@ Use `--context kind-alwayson-learn` for the learning cluster. That flag does not
 
 ## External MCP
 
-`--mcp-server` accepts a loopback URL. Chat does not see every tool on that server. `--mcp-allow-tools=server=tool,tool` names the read-only tools the model may call. A server named `github` also requires `--mcp-github-owner`. The GitHub bearer token is taken from the environment, not from the command line.
+`--mcp-server` accepts a loopback URL. Chat does not see every tool on that server. `--mcp-allow-tools=server=tool,tool` names the read-only tools the model may call. A server named `github` also requires `--mcp-github-owner`.
 
 The lab has connected two official servers this way:
 
-- `kubernetes-mcp-server` v0.1.3, read-only, bound to `127.0.0.1`
-- `github-mcp-server` 2.3.0, `http --read-only`, bound to `127.0.0.1`
-
-The commands, the image investigation, and the checks are in [docs/lab02-report.md](docs/lab02-report.md). The build record is [docs/build-log.md](docs/build-log.md).
+- `kubernetes-mcp-server` v0.1.3, read-only, bound to `127.0.0.1:18097`
+- `github-mcp-server` 2.3.0, `http --read-only`, bound to `127.0.0.1:18096`
 
 ## Test
 
