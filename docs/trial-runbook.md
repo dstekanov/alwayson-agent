@@ -95,3 +95,32 @@ go test -race -count=1 ./internal/catalog ./internal/chat ./internal/ui ./intern
 go vet ./...
 node --test internal/ui/static/markdown.test.mjs internal/ui/static/graph.test.mjs
 ```
+
+## Lab 02 demo
+
+Reflection in this demo uses the model that submitted, not the process default:
+
+```text
+--reflection-model=gemini-3-flash-preview
+```
+
+The process default remains `gemini-3.8-flash`. Do not omit the flag if the pass should use the model that completed.
+
+Official servers, started by the operator and not by an arbitrary shell inside alwayson:
+
+```text
+kubernetes-mcp-server v0.1.3
+  --config /tmp/alwayson-learn-mcp/k8s.toml
+  read_only = true, toolsets = ["core"], bind_address = 127.0.0.1, port = 18097
+  kubeconfig contains only context kind-alwayson-learn
+
+github-mcp-server 2.3.0
+  http --read-only --listen-host 127.0.0.1 --port 18096 --toolsets repos,git
+  GITHUB_PERSONAL_ACCESS_TOKEN is an environment variable of that process
+```
+
+alwayson then dials `http://127.0.0.1:18097/mcp` and `http://127.0.0.1:18096/mcp`. Chat sees a tool only when `--mcp-allow-tools` names it. A server named `github` also needs `--mcp-github-owner`.
+
+The Lab 02 process listens on `127.0.0.1:18113`. Stop that process with `kill -TERM` on its pid. Leave the processes on `18110` and `18111` running. kubectl's current context stays `docker-desktop`.
+
+The learn embedder is `llama-server` 0.9.0 on `127.0.0.1:18091`, using `.xray-learn/models/nomic-embed-text-v1.5.Q8_0.gguf` and the alias `nomic-embed-text`. Leave the other lab's embedder on `18090` alone. With `18091` up, `search_graph` and `recall` return notes. A reflection can still submit with `memory_written=0` when the notes it finds are outside the open issue.

@@ -194,6 +194,56 @@ func TestMCPFlagsRejectUnsafeTargets(t *testing.T) {
 	}
 }
 
+func TestMCPAllowToolsAndGitHubOwner(t *testing.T) {
+	fs := flag.NewFlagSet("alwayson", flag.ContinueOnError)
+	cfg := Default()
+	cfg.AddFlags(fs)
+	err := fs.Parse([]string{
+		"--context=kind-alwayson-learn",
+		"--mcp-server=k8s=http://127.0.0.1:18097/mcp",
+		"--mcp-server=github=http://127.0.0.1:18096/mcp",
+		"--mcp-allow-tools=k8s=pods_list,nodes_top,resources_*",
+		"--mcp-allow-tools=github=list_releases,get_file_contents",
+		"--mcp-github-owner=agent-substrate",
+		"--mcp-github-owner=agent-substrate/substrate",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	allow := cfg.AllowMap()
+	if len(allow["k8s"]) != 3 || len(allow["github"]) != 2 || len(cfg.GitHubOwners) != 2 {
+		t.Fatalf("allow=%v owners=%v", allow, cfg.GitHubOwners)
+	}
+	printed := fs.Lookup("mcp-allow-tools").Value.String()
+	if strings.Contains(printed, "pods_list") {
+		t.Fatalf("allow flag string echoes patterns: %q", printed)
+	}
+
+	missing := Default()
+	fs = flag.NewFlagSet("alwayson", flag.ContinueOnError)
+	fs.SetOutput(&strings.Builder{})
+	missing.AddFlags(fs)
+	if err := fs.Parse([]string{"--mcp-server=github=http://127.0.0.1:9/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := missing.Validate(); err == nil || !strings.Contains(err.Error(), "--mcp-github-owner") {
+		t.Fatalf("error = %v", err)
+	}
+	star := Default()
+	fs = flag.NewFlagSet("alwayson", flag.ContinueOnError)
+	fs.SetOutput(&strings.Builder{})
+	star.AddFlags(fs)
+	if err := fs.Parse([]string{"--mcp-server=k8s=http://127.0.0.1:9/mcp", "--mcp-allow-tools=k8s=*"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := star.Validate(); err == nil {
+		t.Fatal("bare * was accepted")
+	}
+}
+
 func TestThresholdBounds(t *testing.T) {
 	ok := Default()
 	ok.ThresholdWarning = 0

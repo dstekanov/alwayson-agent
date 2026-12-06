@@ -18,6 +18,12 @@ type MCPServer struct {
 	Command []string
 }
 
+// MCPToolAllow is one --mcp-allow-tools value. Tools are exact names or path.Match patterns.
+type MCPToolAllow struct {
+	Server string
+	Tools  []string
+}
+
 // MCPHeader is one --mcp-header value after validation.
 // Value is kept for the HTTP client and is not part of flag or log text.
 type MCPHeader struct {
@@ -62,12 +68,37 @@ func (c *Config) validateMCP() error {
 	if err != nil {
 		return err
 	}
+	allow, err := parseAllow(c.allowArgs, servers)
+	if err != nil {
+		return err
+	}
+	owners, err := parseOwners(c.ownerArgs)
+	if err != nil {
+		return err
+	}
+	if err := requireGitHubOwners(servers, owners); err != nil {
+		return err
+	}
 	if err := validateListen(c.MCPListen); err != nil {
 		return err
 	}
 	c.MCPServers = servers
 	c.MCPHeaders = headers
+	c.MCPAllow = allow
+	c.GitHubOwners = owners
 	return nil
+}
+
+// AllowMap returns --mcp-allow-tools patterns keyed by lower-case server name.
+func (c Config) AllowMap() map[string][]string {
+	if len(c.MCPAllow) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(c.MCPAllow))
+	for _, item := range c.MCPAllow {
+		out[strings.ToLower(item.Server)] = append([]string(nil), item.Tools...)
+	}
+	return out
 }
 
 func parseServers(raw []string) ([]MCPServer, error) {
@@ -117,6 +148,114 @@ func parseMCPServer(s string) (MCPServer, error) {
 	}
 	u.RawPath = ""
 	return MCPServer{Name: name, URL: u.String()}, nil
+}
+
+func parseAllow(raw []string, servers []MCPServer) ([]MCPToolAllow, error) {
+	known := map[string]bool{}
+	for _, server := range servers {
+		known[strings.ToLower(server.Name)] = true
+	}
+	seen := map[string]bool{}
+	out := make([]MCPToolAllow, 0, len(raw))
+	for _, item := range raw {
+		server, tools, err := parseAllowItem(item)
+		if err != nil {
+			return nil, err
+		}
+		key := strings.ToLower(server)
+		if !known[key] {
+			return nil, fmt.Errorf("invalid --mcp-allow-tools server %q (not a configured --mcp-server)", server)
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate --mcp-allow-tools server %q", server)
+		}
+		seen[key] = true
+		out = append(out, MCPToolAllow{Server: server, Tools: tools})
+	}
+	return out, nil
+}
+
+func parseAllowItem(s string) (string, []string, error) {
+	s = strings.TrimSpace(s)
+	server, list, ok := strings.Cut(s, "=")
+	server = strings.TrimSpace(server)
+	if !ok || !safeName(server) || strings.TrimSpace(list) == "" {
+		return "", nil, fmt.Errorf("invalid --mcp-allow-tools (want server=tool,tool)")
+	}
+	var tools []string
+	for _, part := range strings.Split(list, ",") {
+		part = strings.TrimSpace(part)
+		if !safeToolPattern(part) {
+			return "", nil, fmt.Errorf("invalid --mcp-allow-tools pattern %q", part)
+		}
+		tools = append(tools, part)
+	}
+	if len(tools) == 0 {
+		return "", nil, fmt.Errorf("invalid --mcp-allow-tools (want server=tool,tool)")
+	}
+	return server, tools, nil
+}
+
+func parseOwners(raw []string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, item := range raw {
+		item = strings.TrimSpace(item)
+		if !safeOwner(item) {
+			return nil, fmt.Errorf("invalid --mcp-github-owner %q", item)
+		}
+		key := strings.ToLower(item)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func requireGitHubOwners(servers []MCPServer, owners []string) error {
+	for _, server := range servers {
+		switch strings.ToLower(server.Name) {
+		case "github", "gh":
+			if len(owners) == 0 {
+				return fmt.Errorf("invalid --mcp-server %q (a github server requires --mcp-github-owner)", server.Name)
+			}
+		}
+	}
+	return nil
+}
+
+func safeToolPattern(pattern string) bool {
+	if pattern == "" || pattern == "*" || len(pattern) > 128 {
+		return false
+	}
+	if strings.ContainsAny(pattern, " \t\r\n/\\$`;|&<>") {
+		return false
+	}
+	return true
+}
+
+func safeOwner(owner string) bool {
+	if owner == "" || len(owner) > 128 || strings.Contains(owner, "..") {
+		return false
+	}
+	parts := strings.Split(owner, "/")
+	if len(parts) > 2 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for _, r := range part {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 func parseHeaders(raw []string, servers []MCPServer) ([]MCPHeader, error) {

@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -166,6 +167,130 @@ type rejectTools struct{ called bool }
 func (r *rejectTools) Call(context.Context, string, map[string]any) (map[string]any, error) {
 	r.called = true
 	return map[string]any{"wrote": true}, nil
+}
+
+type extraDecl struct {
+	memTools
+	name string
+}
+
+func (e *extraDecl) Decls() []gemini.Tool {
+	return []gemini.Tool{{Name: e.name, Description: "external", Schema: map[string]any{"type": "object"}}}
+}
+
+func (e *extraDecl) Call(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+	if name != e.name {
+		return nil, errors.New("unexpected tool")
+	}
+	return map[string]any{"untrusted": true, "class": "ok", "text": "node a"}, nil
+}
+
+func TestExternalDeclarationIsOffered(t *testing.T) {
+	model := &scriptModel{}
+	model.calls = 0
+	tools := &extraDecl{name: "k8s_nodes_top"}
+	engine := &Engine{Model: &offerModel{inner: model, want: "k8s_nodes_top"}, Name: "gemini-3-flash-preview", Tools: tools, Prompts: okPrompt{}, Log: zerolog.Nop()}
+	var saw string
+	err := engine.Run(context.Background(), []Message{{Role: "user", Text: "which nodes"}}, func(ev Event) error {
+		if ev.Type == "tool" {
+			saw = ev.Tool
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saw != "k8s_nodes_top" {
+		t.Fatalf("tool = %q", saw)
+	}
+}
+
+// offerModel returns the external tool once, then text. It fails if a write tool is declared.
+type offerModel struct {
+	inner *scriptModel
+	want  string
+}
+
+func (m *offerModel) Generate(_ context.Context, req gemini.GenerateRequest) (gemini.GenerateResult, error) {
+	m.inner.calls++
+	found := false
+	for _, tool := range req.Tools {
+		if tool.Name == "remember" || tool.Name == "forget" || strings.Contains(tool.Name, "delete") {
+			return gemini.GenerateResult{}, errors.New("write tool offered")
+		}
+		if tool.Name == m.want {
+			found = true
+		}
+	}
+	if !found {
+		return gemini.GenerateResult{}, errors.New("external tool missing")
+	}
+	if m.inner.calls == 1 {
+		return gemini.GenerateResult{Calls: []gemini.FunctionCall{{ID: "c1", Name: m.want}}, UsageKnown: true}, nil
+	}
+	return gemini.GenerateResult{Text: "one node", UsageKnown: true}, nil
+}
+
+func TestNinthToolCallStopsTheLoop(t *testing.T) {
+	model := &countingModel{stopAfter: 9}
+	engine := &Engine{Model: model, Name: "gemini-3-flash-preview", Tools: &memTools{}, Prompts: okPrompt{}, Log: zerolog.Nop()}
+	var toolEvents int
+	var stopped string
+	err := engine.Run(context.Background(), []Message{{Role: "user", Text: "list workloads"}}, func(ev Event) error {
+		switch ev.Type {
+		case "tool":
+			toolEvents++
+		case "error":
+			stopped = ev.Text
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if toolEvents != 6 || stopped != "chat turn loop stopped" || model.calls != 6 {
+		t.Fatalf("tools=%d stopped=%q model=%d", toolEvents, stopped, model.calls)
+	}
+}
+
+type countingModel struct {
+	stopAfter int
+	calls     int
+}
+
+func (m *countingModel) Generate(context.Context, gemini.GenerateRequest) (gemini.GenerateResult, error) {
+	m.calls++
+	if m.calls <= m.stopAfter {
+		return gemini.GenerateResult{Calls: []gemini.FunctionCall{{ID: "c", Name: "get_dependencies", Args: map[string]any{"name": "web-0", "direction": "down"}}}}, nil
+	}
+	return gemini.GenerateResult{Text: "done"}, nil
+}
+
+func TestHistoryIsCapped(t *testing.T) {
+	long := strings.Repeat("я", 4001)
+	messages := make([]Message, 13)
+	for i := range messages {
+		messages[i] = Message{Role: "user", Text: "m"}
+	}
+	messages[12].Text = long
+	messages = append(messages, Message{Role: "user", Text: "   "})
+	model := &captureModel{}
+	engine := &Engine{Model: model, Name: "gemini-3-flash-preview", Tools: &memTools{}, Prompts: okPrompt{}, Log: zerolog.Nop()}
+	if err := engine.Run(context.Background(), messages, func(Event) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.turns) != 11 || len([]rune(model.turns[10].Text)) != maxRunes {
+		t.Fatalf("turns=%d last=%d", len(model.turns), len([]rune(model.turns[len(model.turns)-1].Text)))
+	}
+}
+
+type captureModel struct {
+	turns []gemini.Turn
+}
+
+func (m *captureModel) Generate(_ context.Context, req gemini.GenerateRequest) (gemini.GenerateResult, error) {
+	m.turns = append([]gemini.Turn(nil), req.Turns...)
+	return gemini.GenerateResult{Text: "ok"}, nil
 }
 
 func TestCancelDoesNotEmitDone(t *testing.T) {

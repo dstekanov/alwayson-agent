@@ -1023,7 +1023,7 @@ The chat and voice models were checked against `GET /v1beta/models` before the d
 
 `internal/ui` embeds the ES modules with `go:embed`. `/` and `/api` are on the same loopback listener as `/mcp`. Host, Origin, and `Sec-Fetch-Site: cross-site` are rejected. CSP is `default-src 'self'`. The read-only allowlist is `get_version`, `get_issues`, `get_events`, `get_services`, `get_health`, and `get_dependencies`.
 
-`POST /api/chat` streams `tool`, `text`, `done`, and `error`. The loop stops at 6 turns, 8 tool calls, cancel, or the 2 minute request timeout. There is no dollar gate. An unverified prompt does not call the model.
+`POST /api/chat` streams `tool`, `text`, `done`, and `error`. This entry originally stopped the loop at 6 turns and 8 tool calls. Those caps were removed later; the loop now stops when the model answers, the client disconnects, or the 2 minute request timeout fires. There is no dollar gate. An unverified prompt does not call the model.
 
 `GET /api/voice` proxies Gemini Live. The browser sends audio only after the mic button is clicked, and only on localhost or HTTPS.
 
@@ -1072,7 +1072,7 @@ The chat note was written once: `session//memory/20261206T052421.297Z-system-pro
 
 ### Limitations
 
-`kubectl --context kind-alwayson-learn` received connection refused from `https://127.0.0.1:62961`, so this process did not ingest a new Event. The graph is the file catalog, source `file`, and `/api/graph` says so. A `SIGTERM` while that API is refused can close the port without the process exiting. Chat and voice have no dollar cap; the bounds are turns, tool calls, and time. Prompt 13, 15, and 16 were not implemented. There is no commit and no push.
+`kubectl --context kind-alwayson-learn` received connection refused from `https://127.0.0.1:62961`, so this process did not ingest a new Event. The graph is the file catalog, source `file`, and `/api/graph` says so. A `SIGTERM` while that API is refused can close the port without the process exiting. Chat and voice have no dollar cap. The later chat entry removes the turn and tool-call bounds; the request timeout remains. Prompt 13, 15, and 16 were not implemented. There is no commit and no push.
 
 ### Next step
 
@@ -1290,6 +1290,130 @@ The stored note loaded. Version `p07-1`, digest `2f42ed09c59f6648cfb2d6d4cca5f14
 Pass totals: 4 requests, 0 errors, 8676 input tokens, 1004 output tokens on the pass record. The tracker split that output into 315 candidate tokens and 689 thinking tokens. Provider latency summed to 9.9 s. The log window was 16:13:16Z to 16:13:26Z. Reported model `gemini-3-flash-preview`.
 
 `go test -tags live -count=1 -timeout 14m -run TestLiveFlashPreviewReflection ./internal/reflection` exited 0 in 24.3 s. kubectl stayed `docker-desktop`. No other model was called. Prompt 16 was not started.
+
+With that deadline gone, `TestLiveActiveIssueReflection` passed on `gemini-3.8-flash`. Health status `degraded`, submit valid, memory writes 0. Summary: "The workspace is degraded due to a critical restart issue (LearnRestart) on Pod alwayson-learn/web-0. No other services or warnings are currently active."
+
+| Turn | Calls | Latency | Input | Output |
+|---|---|---|---|---|
+| 1 | `get_issues` 1, `get_events` 0, `list_reflection_memory` 0, `get_services` 0, `get_predictions` 0 | 150 s | 1863 | 155 |
+| 2 | `search_memory` error, `recall_memory` error | 301 s | 2292 | 80 |
+| 3 | `search_memory` error | 40 s | 2456 | 56 |
+| 4 | one call failed HTTP 503, the retry was `get_health` | 0.9 s then 60 s | 2555 | 42 |
+| 5 | `submit_reflection` valid, memory write omitted | 99 s | 2645 | 2690 |
+
+Pass totals: 6 requests, 1 error, 11811 input tokens, 3023 output tokens on the pass record. The tracker split the output into 297 candidate tokens and 2726 thinking tokens. Wall clock 652 s. Reported model `gemini-3.8-flash`. Turn 2 alone was longer than the old 2 minute call deadline, and the first two turns together were longer than the old 5 minute pass deadline.
+
+## Prompt 16 — external MCP and the atecontroller image
+
+Date: 2026-12-06
+
+### Decision
+
+Chat can call a named subset of tools from upstream MCP servers that are already connected with the existing client. The client still accepts only loopback HTTP and the approved `mcp-stdio` helper. It does not grow a general command runner. The operator starts the official servers and points `--mcp-server` at `127.0.0.1`.
+
+A tool is offered only when `--mcp-allow-tools` names it, the server marks it read-only, and the name is not a write. Kubernetes arguments cannot select another context. A `github` or `gh` server requires `--mcp-github-owner`. Its bearer token is read from the environment and is not a flag. X-Ray `remember`, `forget`, and `update_code_graph` stay off the chat list.
+
+`search_memory` and `recall_memory` were not changed. The live X-Ray schema for `search_graph` accepts `query`, `map`, `kind`, `attr`, and `limit`, which is what the client sends. Both tools return a tool error because the embedding endpoint `127.0.0.1:18091` refuses the connection. That is not a schema or map mismatch.
+
+### Servers that were actually connected
+
+| Server | Version | Listen | Mode |
+|---|---|---|---|
+| `kubernetes-mcp-server` | v0.1.3 | `127.0.0.1:18097/mcp` | `read_only`, toolset `core`, kubeconfig contains only `kind-alwayson-learn`, Secret denied |
+| `github-mcp-server` | 2.3.0, commit `c6b62954c062b3ad779f4e208716e09cb4a723e0` | `127.0.0.1:18096/mcp` | `--read-only`, toolsets `repos,git` |
+
+The client negotiated protocol `2025-11-25` with Kubernetes and `2026-07-28` with GitHub. Each server listed 14 tools, all marked read-only. `nodes_top` returned `metrics API is not available`. `pods_list_in_namespace` for `alwayson-learn` returned an empty list.
+
+### atecontroller
+
+The authorized cluster `kind-alwayson-learn` has node `alwayson-learn-control-plane` and no `atecontroller` workload. The course names the component and asks for the image that is actually running. It does not name an instructor namespace or a required digest. The official comparison against a live workload is blocked on that missing input.
+
+Public upstream evidence, labeled as such and not as the instructor runtime:
+
+- GitHub release `v1.0.1` of `agent-substrate/substrate` is the latest release returned by `get_latest_release`.
+- `docs/dev/releasing.md` says a release publishes `atecontroller` as `ghcr.io/agent-substrate/substrate/<image>:<tag>`, for `linux/amd64` and `linux/arm64`.
+- The registry index for tag `v1.0.1` is `sha256:b63519a821f4c702a689caf5b1ff549a8d6134ac3da94def30c71f914a70d614`. The amd64 manifest is `sha256:198bfaab26d40ee80838abba5c73a72a30f65cd2ee813a44567e1277553bc6ed`. The arm64 manifest is `sha256:ebf91025c14ad12adbcae50e31c51971c47e381b4e56c563633178cdc0242473`.
+- Tag `latest` returns `MANIFEST_UNKNOWN`. No image was pulled or run.
+
+### Observed demo
+
+Process on `127.0.0.1:18113`, context argument `kind-alwayson-learn`, reflection model `gemini-3-flash-preview`. kubectl stayed `docker-desktop`. One synthetic Warning `p16-web0`, reason `LearnRestart`, Pod `web-0`, series 4, was created and later deleted.
+
+| Step | Result |
+|---|---|
+| Informer | `event cache synced` |
+| Issue | `iss-1`, service `web-0`, blast `0.4`, starting severity `warning`, memory `degraded` because the embedder is down |
+| Decision | `gemini-decision-1`, 245 input, 0 output, 301 ms, verdict `info`, severity became `info` |
+| Reflection | `gemini-3-flash-preview`, prompt `p07-1`, 6 requests, 9 tool calls, submit valid, status `degraded`, `memory_written=0`. `search_memory` and `recall_memory` were tool errors. One proposed write failed |
+| UI | `GET /` 200, CSP `default-src 'self'`. Banner `1 info open · degraded` |
+| Chat | First request called the Kubernetes and GitHub tools, then hit the existing 8-call stop because the file body was only an embedded resource. After that text is included, a second request called the three tools and answered: no atecontroller pod in `alwayson-learn`, latest tag `v1.0.1`, and the image names from the release doc. Reported model `gemini-3-flash-preview`, 9523 input, 1272 output |
+
+`go test -count=1 ./...` exited 0. `go vet ./...` exited 0. `go test -race -count=1` on route, client, chat, config, and `cmd/alwayson` exited 0. `node --test` on the markdown, graph, and health modules exited 0, 11 tests. `make build` wrote `bin/alwayson`.
+
+### Experiment
+
+```bash
+go test -count=1 -v ./internal/mcp/route -run TestCallPinsContextAndRejectsOtherOwners
+```
+
+The call with context `docker-desktop` is rejected. Change the test's `KubeContext` to `docker-desktop` and that call is no longer rejected by the pin.
+
+### Knowledge check
+
+X-Ray and the Kubernetes server are both connected, and X-Ray advertises `remember`. Why is `remember` still absent from the chat tool list?
+
+### Limitations
+
+- No instructor workload was available, so the image comparison is public upstream evidence, not a statement that `v1.0.1` is what a course cluster runs.
+- The GitHub token in use has `repo` scope. The server is started `--read-only` and chat is limited to `agent-substrate` and `triageagent-dev`. The token itself can read more than those owners.
+- The kind kubeconfig identity is cluster-admin. The MCP process gets a copy that contains only the learning context, and Secret is denied in its config. That is not a view ServiceAccount.
+- The embedder on `127.0.0.1:18091` was down during the first demo. It was started again from the existing model file. Direct `search_graph` and `recall` then returned notes. A later `TestLiveFlashPreviewReflection` submitted on `gemini-3-flash-preview`; `search_memory` returned out-of-scope notes without a tool error after one earlier error, and the model did not call `recall_memory`. `memory_written` stayed 0.
+- A local edit that removed the 5 minute and 2 minute reflection deadlines was reviewed and removed. Those timeouts stay. `gemini-3.8-flash` still did not submit: the recorded results are HTTP 503 and HTTP 504, including the same 504 from the reference client.
+- No commit and no push.
+
+## COURSE LAB02 SUBMISSION RESULT
+
+Date: 2026-12-06
+
+The lab build is complete enough to review. It is not pushed and it is not submitted.
+
+Published HEAD remains `3bc052b` on `github.com/dstekanov/alwayson-agent`. The reference pin remains `62aaf8a` on `github.com/triageagent-dev/alwayson`. Prompt 16 and this report are uncommitted.
+
+The required event, decision, reflection, and UI path ran on `kind-alwayson-learn` with `--reflection-model=gemini-3-flash-preview`. External read-only Kubernetes and GitHub MCP tools were listed and called. The model investigation found no atecontroller pod in the learning namespace and quoted public release `v1.0.1` plus the documented `ghcr.io/agent-substrate/substrate/<image>:<tag>` names.
+
+Official atecontroller task: **BLOCKED**. Missing input: the instructor workload's namespace and the image it is running. The learning cluster does not have that workload, and the course notes do not give a digest to treat as the assigned answer.
+
+Checks that passed on this tree: `go test -count=1 ./...`, `go vet ./...`, race on the packages touched for this slice, and 11 `node --test` checks. The report is `docs/lab02-report.md`. The owner reviews, commits, pushes, and submits.
+
+## Chat loop caps removed
+
+Date: 2026-12-06
+
+### Decision
+
+Skill step 10 names `--chat-timeout=2m` and read-only tools. It does not name a turn cap, a tool-call cap, or a history cut. The constants `defaultTurns = 6`, `defaultCalls = 8`, `maxMessages = 12`, and `maxRunes = 4000` were local. A live question used six tool turns and the UI showed `chat turn loop stopped` before the model could answer.
+
+The chat loop now runs until the model returns no tool call, `Generate` fails, or the request context ends. `--chat-timeout` still defaults to 2 minutes and is what ends a request that keeps calling tools. The read-only allowlist is unchanged. Reflection still has its own 10-turn and 16-call caps. `--model-limit` still defaults to unlimited.
+
+### Observed result
+
+`go test -count=1 ./internal/chat` exited 0 (`ok github.com/dstekanov/alwayson-learn/internal/chat 0.724s`). That run includes 9 tool calls that then answer, and a history of 13 messages whose last text is 4001 runes. Both used to be cut. `make build` wrote `bin/alwayson`.
+
+### Experiment
+
+```bash
+go test -count=1 -v ./internal/chat -run 'TestNineToolCallsStillAnswer|TestHistoryIsNotCut'
+```
+
+`TestNineToolCallsStillAnswer` expects 9 tool events and one `done`. A restored cap of 6 or 8 fails that test.
+
+### Knowledge check
+
+The request can now keep calling tools until the model stops or the 2 minute deadline. What still refuses `remember`?
+
+### Limitations
+
+The process that was already listening was not restarted, so it still has the old caps until the owner starts it again. A model that never stops calling tools runs until `--chat-timeout`. There is no commit and no push.
 
 
 

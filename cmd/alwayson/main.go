@@ -30,6 +30,7 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/kube"
 	"github.com/dstekanov/alwayson-learn/internal/logger"
 	mcpclient "github.com/dstekanov/alwayson-learn/internal/mcp/client"
+	"github.com/dstekanov/alwayson-learn/internal/mcp/route"
 	mcpserver "github.com/dstekanov/alwayson-learn/internal/mcp/server"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
 	"github.com/dstekanov/alwayson-learn/internal/prompt"
@@ -181,6 +182,15 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 	for i, server := range cfg.MCPServers {
 		serverNames[i] = server.Name
 	}
+	for _, server := range cfg.MCPServers {
+		if githubServer(server.Name) {
+			if githubBearer() == "" {
+				log.Warn().Str("server", server.Name).Msg("github mcp bearer is unset")
+			} else {
+				log.Info().Str("server", server.Name).Msg("github mcp bearer is configured")
+			}
+		}
+	}
 	specs := mcpSpecs(cfg)
 	var sessions *mcpclient.Manager
 	if len(specs) > 0 {
@@ -249,7 +259,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 			Msg("event analyzer started")
 	}
 	if mcpSrv != nil {
-		prepareSurface(ctx, cfg, log, mcpSrv, catStore, issues, eventLog, xrayClient, meter, workspace)
+		prepareSurface(ctx, cfg, log, mcpSrv, catStore, issues, eventLog, xrayClient, meter, workspace, sessions, cluster.Context)
 		if err := mcpSrv.Start(ctx); err != nil {
 			log.Error().Str("err", err.Error()).Msg("mcp listen failed")
 			fmt.Fprintf(stderr, "alwayson: %s\n", err.Error())
@@ -339,9 +349,24 @@ var lookupChatKey = func() string {
 	return strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
 }
 
-func prepareSurface(ctx context.Context, cfg config.Config, log zerolog.Logger, srv *mcpserver.Server, catStore *catalog.Store, issues *issue.Store, events *observe.EventLog, client *xray.Client, meter *usage.Tracker, workspace string) {
+func prepareSurface(ctx context.Context, cfg config.Config, log zerolog.Logger, srv *mcpserver.Server, catStore *catalog.Store, issues *issue.Store, events *observe.EventLog, client *xray.Client, meter *usage.Tracker, workspace string, sessions *mcpclient.Manager, kubeContext string) {
 	if srv == nil || !cfg.UI {
 		return
+	}
+	chatTools := chat.Tools(srv)
+	if sessions != nil {
+		waitCtx, waitCancel := context.WithTimeout(ctx, cfg.EffectiveMCPTimeout())
+		sessions.Wait(waitCtx)
+		waitCancel()
+		logUpstream(sessions, log)
+		if len(cfg.AllowMap()) > 0 {
+			chatTools = chat.Routed{Inner: srv, Up: route.New(sessions, route.Options{
+				Allow:        cfg.AllowMap(),
+				KubeContext:  kubeContext,
+				GitHubOwners: cfg.GitHubOwners,
+				Log:          log,
+			})}
+		}
 	}
 	var refresh func(context.Context) error
 	if client != nil {
@@ -383,7 +408,7 @@ func prepareSurface(ctx context.Context, cfg config.Config, log zerolog.Logger, 
 			}
 		}
 		if cfg.Chat && gen != nil && loader != nil {
-			engine = &chat.Engine{Model: gen, Name: cfg.ChatModel, Tools: srv, Prompts: loader, Usage: meter, Log: log}
+			engine = &chat.Engine{Model: gen, Name: cfg.ChatModel, Tools: chatTools, Prompts: loader, Usage: meter, Log: log}
 		}
 		if cfg.Voice && gen != nil && engine != nil {
 			modelName := cfg.VoiceModel
@@ -600,14 +625,75 @@ func mcpSpecs(cfg config.Config) []mcpclient.ServerSpec {
 	}
 	specs := make([]mcpclient.ServerSpec, 0, len(cfg.MCPServers))
 	for _, server := range cfg.MCPServers {
+		hdr := headers[server.Name].Clone()
+		if githubServer(server.Name) {
+			hdr = withGitHubBearer(hdr)
+		}
 		specs = append(specs, mcpclient.ServerSpec{
 			Name:    server.Name,
 			URL:     server.URL,
 			Command: append([]string(nil), server.Command...),
-			Headers: headers[server.Name].Clone(),
+			Headers: hdr,
 		})
 	}
 	return specs
+}
+
+func githubServer(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "github", "gh":
+		return true
+	default:
+		return false
+	}
+}
+
+// withGitHubBearer adds a bearer from the environment. The value is not logged.
+// Command-line credential headers stay rejected.
+func githubBearer() string {
+	for _, key := range []string{"GITHUB_PERSONAL_ACCESS_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "MCP_GITHUB_TOKEN"} {
+		if token := strings.TrimSpace(os.Getenv(key)); token != "" {
+			return token
+		}
+	}
+	return ""
+}
+
+func withGitHubBearer(hdr http.Header) http.Header {
+	if hdr.Get("Authorization") != "" {
+		return hdr
+	}
+	token := githubBearer()
+	if token == "" {
+		return hdr
+	}
+	if hdr == nil {
+		hdr = make(http.Header)
+	}
+	hdr.Set("Authorization", "Bearer "+token)
+	return hdr
+}
+
+func logUpstream(sessions *mcpclient.Manager, log zerolog.Logger) {
+	if sessions == nil {
+		return
+	}
+	for _, name := range sessions.Servers() {
+		tools, err := sessions.ListTools(context.Background(), name)
+		if err != nil {
+			log.Warn().Str("server", name).Str("err", err.Error()).Msg("mcp tools list failed")
+			continue
+		}
+		names := make([]string, 0, len(tools))
+		readOnly := 0
+		for _, tool := range tools {
+			names = append(names, tool.Name)
+			if tool.ReadOnly && !tool.Destructive {
+				readOnly++
+			}
+		}
+		log.Info().Str("server", name).Int("tools", len(names)).Int("readOnly", readOnly).Strs("toolNames", names).Msg("mcp tools listed")
+	}
 }
 
 // runProbe dials the listener this process just bound. It records the protocol

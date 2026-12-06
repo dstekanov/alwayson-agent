@@ -76,6 +76,9 @@ type ToolInfo struct {
 	Server      string
 	Name        string
 	Description string
+	InputSchema map[string]any
+	ReadOnly    bool
+	Destructive bool
 }
 
 // Failure is a dial that did not produce a session.
@@ -240,7 +243,19 @@ func listTools(ctx context.Context, session *mcp.ClientSession, server string) (
 			if tool == nil || tool.Name == "" {
 				continue
 			}
-			out = append(out, ToolInfo{Server: server, Name: tool.Name, Description: tool.Description})
+			info := ToolInfo{
+				Server:      server,
+				Name:        tool.Name,
+				Description: tool.Description,
+				InputSchema: schemaMap(tool.InputSchema),
+			}
+			if tool.Annotations != nil {
+				info.ReadOnly = tool.Annotations.ReadOnlyHint
+				if tool.Annotations.DestructiveHint != nil {
+					info.Destructive = *tool.Annotations.DestructiveHint
+				}
+			}
+			out = append(out, info)
 		}
 		if res.NextCursor == "" {
 			break
@@ -474,6 +489,36 @@ func (m *Manager) ProtocolVersion(server string) (string, error) {
 		return "", err
 	}
 	return conn.protocol, nil
+}
+
+// Servers returns the names of connected sessions, sorted.
+func (m *Manager) Servers() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	names := make([]string, 0, len(m.conns))
+	for name := range m.conns {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func schemaMap(value any) map[string]any {
+	if value == nil {
+		return nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var out map[string]any
+	if json.Unmarshal(raw, &out) != nil {
+		return nil
+	}
+	return out
 }
 
 // ListTools returns the tools discovered for one connected server.

@@ -243,6 +243,11 @@ func TestApprovedStdioHelperListsAndCallsGetVersion(t *testing.T) {
 	if len(tools) != 7 {
 		t.Fatalf("tools = %+v", tools)
 	}
+	for _, tool := range tools {
+		if tool.Name == "get_issues" && tool.InputSchema == nil {
+			t.Fatal("get_issues schema was not kept")
+		}
+	}
 	got, err := mgr.GetVersion(ctx, "stdio")
 	if err != nil {
 		t.Fatal(err)

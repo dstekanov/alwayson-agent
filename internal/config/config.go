@@ -42,9 +42,13 @@ type Config struct {
 	MCPTimeout time.Duration
 	// MCPProbe lists tools on the local server, calls get_version, and calls
 	// one tool this server does not expose.
-	MCPProbe   bool
-	MCPServers []MCPServer
-	MCPHeaders []MCPHeader
+	MCPProbe     bool
+	MCPServers   []MCPServer
+	MCPHeaders   []MCPHeader
+	MCPAllow     []MCPToolAllow
+	GitHubOwners []string
+	allowArgs    stringList
+	ownerArgs    stringList
 	// XRayServer is the --mcp-server name that exposes the x-ray tools.
 	// The worker runs only when that name is one of the configured servers.
 	XRayServer string
@@ -186,6 +190,10 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 		"Upstream MCP server, repeatable. Format name=http://127.0.0.1:port[/path] or name=cmd:<this-binary> mcp-stdio. An empty HTTP path becomes /mcp.")
 	fs.Var(&c.headerArgs, "mcp-header",
 		"HTTP header for one named --mcp-server, repeatable. Format name:Key=Value. The value is not logged. Credential header names are rejected.")
+	fs.Var(&c.allowArgs, "mcp-allow-tools",
+		"Read-only tools from one upstream MCP server that chat may call, repeatable. Format server=tool,tool,prefix_*. A server without this flag is not offered to the model. Bare * is rejected.")
+	fs.Var(&c.ownerArgs, "mcp-github-owner",
+		"GitHub owner or owner/repo a github MCP server may read, repeatable. Required when a server is named github or gh.")
 	fs.StringVar(&c.MCPListen, "mcp-listen", c.MCPListen,
 		"Loopback address for this process's MCP server at /mcp. Empty disables it. Example: 127.0.0.1:0.")
 	fs.DurationVar(&c.MCPTimeout, "mcp-timeout", c.MCPTimeout,
