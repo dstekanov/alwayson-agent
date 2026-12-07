@@ -91,13 +91,7 @@ func TestLiveDiscoveryLookupAndMemory(t *testing.T) {
 	}
 	t.Logf("semantic recall first=%q", notes[0].Text)
 
-	again, err := client.Recall(ctx, "", 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if countEvidence(again, uid) != 1 {
-		t.Fatalf("uid %s stored %d times: %+v", uid, countEvidence(again, uid), again)
-	}
+	requireExactEvidence(t, ctx, client, uid, 1)
 }
 
 func TestLivePersistedRecall(t *testing.T) {
@@ -107,19 +101,8 @@ func TestLivePersistedRecall(t *testing.T) {
 	client := liveClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	notes, err := client.Recall(ctx, "", 20)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const uid = "11111111-1111-1111-1111-111111111111"
-	if countEvidence(notes, uid) != 1 {
-		t.Fatalf("persisted notes = %+v", notes)
-	}
-	for _, note := range notes {
-		if note.Attrs["evidence"] == uid {
-			t.Logf("persisted note qn=%s expires=%s text=%q", note.QN, note.Expires, note.Text)
-		}
-	}
+	requireExactEvidence(t, ctx, client, uid, 1)
 }
 
 func liveClient(t *testing.T) *Client {
@@ -180,6 +163,47 @@ func rememberOnce(ctx context.Context, client *Client, workspace, cluster, uid, 
 		return errors.New("remember returned and the exact note was not found")
 	}
 	return nil
+}
+
+// requireExactEvidence counts notes by the evidence attribute. An empty
+// recall page is not a count: v2.12.0 returns only the newest notes for
+// an empty query. The selection is complete only when selected equals the
+// returned hits.
+func requireExactEvidence(t *testing.T, ctx context.Context, client *Client, uid string, want int) {
+	t.Helper()
+	body, err := client.callOnce(ctx, toolSearch, map[string]any{
+		"query": uid,
+		"map":   client.memory,
+		"kind":  "Memory",
+		"attr":  "evidence=" + uid,
+		"limit": 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, known := intField(body, "selected")
+	hits := hitsFrom(body)
+	if !known {
+		t.Fatalf("evidence search did not report selected: hits=%d", len(hits))
+	}
+	if selected != len(hits) {
+		t.Fatalf("evidence search is not exhaustive: selected=%d returned=%d", selected, len(hits))
+	}
+	matched := 0
+	for _, hit := range hits {
+		node, nerr := client.callOnce(ctx, toolGetNode, map[string]any{"qn": hit.QN})
+		if nerr != nil {
+			t.Fatal(nerr)
+		}
+		note := noteFromFullNode(node)
+		if note.Attrs["evidence"] == uid {
+			matched++
+			t.Logf("exact evidence qn=%s text=%q", note.QN, note.Text)
+		}
+	}
+	if matched != want || selected != want {
+		t.Fatalf("uid %s selected=%d matched=%d want=%d", uid, selected, matched, want)
+	}
 }
 
 func countEvidence(notes []Note, uid string) int {

@@ -73,7 +73,7 @@ function modelBlock(model) {
   ].join(' · ')))
   if (model.voice_seconds) box.append(el('p', { class: 'muted' }, 'voice ' + model.voice_seconds + 's' + (model.audio_bytes ? ', audio ' + model.audio_bytes + ' bytes' : '')))
   const caps = model.caps || {}
-  for (const name of ['rpm', 'tpm', 'rpd', 'vpd', 'cpd']) {
+  for (const name of ['rpm', 'tpm', 'rph', 'tph', 'rpd', 'tpd', 'vpd', 'cpd']) {
     const cap = caps[name]
     if (!cap) continue
     const limit = Number(cap.limit) > 0 ? String(cap.limit) : 'unlimited'

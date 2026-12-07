@@ -8,6 +8,8 @@ The process watches `events.k8s.io/v1`, deduplicates repeated warnings, opens an
 
 The shop demo is three StatefulSets in namespace `shop` on kind cluster `alwayson-learn`. Pod names `shop-frontend-0`, `shop-backend-0`, and `shop-postgres-0` are the catalog names, because an image-pull Warning names the Pod. The demo X-Ray is a second `serve-snapshots` process on `127.0.0.1:18087`. The agent UI is `http://127.0.0.1:18114/`. The X-Ray graph is `http://127.0.0.1:18087/ui`.
 
+The agent is a local Go process. It is not a Pod. It watches `events.k8s.io/v1` through the kind API and keeps issues in its own memory. How that split works is in [docs/learning-session-shop-demo.md](docs/learning-session-shop-demo.md).
+
 Commands, versions, the image failure, and the recovery are in [docs/demo-runbook.md](docs/demo-runbook.md). The build record is [docs/build-log.md](docs/build-log.md).
 
 ## Run

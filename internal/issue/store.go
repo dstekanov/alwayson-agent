@@ -105,7 +105,9 @@ type Issue struct {
 	NoteMemory       string
 	Memory           string
 	// Generation starts at 1. It increases only when a new occurrence is stored.
-	// A decision result may be written only when it still names this value.
+	// It is the observation revision of this incident, not a new incident.
+	// A decision records the revision of the snapshot it scored. A later append
+	// does not discard that verdict and does not open another decision.
 	Generation uint64
 	Decision   Decision
 	Created    time.Time
@@ -426,16 +428,22 @@ type ApplyStatus int
 const (
 	// ApplyWritten means this call recorded the decision.
 	ApplyWritten ApplyStatus = iota
-	// ApplyStale means the issue generation moved before the write.
+	// ApplyStale is not returned for an appended occurrence. Observation
+	// revision is not the settlement key.
 	ApplyStale
 	// ApplySettled means a decision was already recorded.
 	ApplySettled
 	// ApplyMissing means the id is not in this store.
 	ApplyMissing
+	// ApplyInactive means the issue is closed or merged. The verdict is not written.
+	ApplyInactive
 )
 
-// ApplyDecision records a decision only when generation is still current and
-// no decision has been recorded. It does not change StartingSeverity.
+// ApplyDecision records one decision for an open issue. generation is the
+// observation revision of the snapshot that was scored. It is stored as
+// provenance and is not compared with the issue's current revision, so an
+// append during the call does not drop the verdict. A second call, a missing
+// id, and a closed or merged issue do not write. StartingSeverity is unchanged.
 // A fallback leaves Severity at the rank already stored.
 func (s *Store) ApplyDecision(id string, generation uint64, upd DecisionUpdate, now time.Time) (Issue, ApplyStatus) {
 	if s == nil || (upd.State != DecisionApplied && upd.State != DecisionFallback) {
@@ -447,10 +455,10 @@ func (s *Store) ApplyDecision(id string, generation uint64, upd DecisionUpdate, 
 		s.mu.Unlock()
 		return Issue{}, ApplyMissing
 	}
-	if iss.Generation != generation {
+	if iss.Status != StatusOpen {
 		out := cloneIssue(iss)
 		s.mu.Unlock()
-		return out, ApplyStale
+		return out, ApplyInactive
 	}
 	if iss.Decision.State == DecisionApplied || iss.Decision.State == DecisionFallback {
 		out := cloneIssue(iss)

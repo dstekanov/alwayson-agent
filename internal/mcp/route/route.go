@@ -100,7 +100,7 @@ func (r *Router) Decls() []Decl {
 				continue
 			}
 			name := upstreamName(server, tool.Name)
-			if name == "" || seen[name] {
+			if name == "" || seen[name] || reservedName(name) {
 				continue
 			}
 			seen[name] = true
@@ -125,6 +125,9 @@ func (r *Router) Call(ctx context.Context, name string, args map[string]any) (ma
 	if r == nil || r.src == nil {
 		return nil, errors.New("unknown tool")
 	}
+	if reservedName(name) {
+		return nil, fmt.Errorf("tool %q is not allowed", name)
+	}
 	server, tool, ok := splitName(name, r.src.Servers())
 	if !ok {
 		return nil, fmt.Errorf("unknown tool %q", name)
@@ -137,6 +140,9 @@ func (r *Router) Call(ctx context.Context, name string, args map[string]any) (ma
 		return nil, fmt.Errorf("tool %q is not allowed", name)
 	}
 	args = cloneArgs(args)
+	if err := validateArgs(args); err != nil {
+		return nil, err
+	}
 	if isK8s(server) {
 		if err := pinContext(args, listed.InputSchema, r.kube); err != nil {
 			return nil, err
@@ -241,7 +247,7 @@ func ownerAllowed(rules []ownerRule, owner, repo string) bool {
 		if rule.owner != owner {
 			continue
 		}
-		if rule.repo == "" || rule.repo == repo || repo == "" {
+		if rule.repo == "" || rule.repo == repo {
 			return true
 		}
 	}
@@ -249,15 +255,69 @@ func ownerAllowed(rules []ownerRule, owner, repo string) bool {
 }
 
 func queryAllowed(query string, rules []ownerRule) bool {
-	q := strings.ToLower(query)
-	for _, rule := range rules {
-		if strings.Contains(q, "repo:"+rule.owner+"/") || strings.Contains(q, "org:"+rule.owner) || strings.Contains(q, "user:"+rule.owner) {
-			if rule.repo == "" || strings.Contains(q, "repo:"+rule.owner+"/"+rule.repo) || strings.Contains(q, "org:"+rule.owner) || strings.Contains(q, "user:"+rule.owner) {
-				return true
-			}
+	quals := githubQualifiers(query)
+	if len(quals) == 0 {
+		return false
+	}
+	for _, qual := range quals {
+		if !ownerAllowed(rules, qual.owner, qual.repo) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+func githubQualifiers(query string) []ownerRule {
+	var out []ownerRule
+	for _, field := range strings.Fields(query) {
+		field = strings.Trim(field, "()")
+		lower := strings.ToLower(field)
+		kind, rest, ok := strings.Cut(lower, ":")
+		if !ok || rest == "" {
+			continue
+		}
+		switch kind {
+		case "org", "user":
+			out = append(out, ownerRule{owner: rest})
+		case "repo":
+			owner, repo, cut := strings.Cut(rest, "/")
+			if !cut || owner == "" || repo == "" || strings.Contains(repo, "/") {
+				out = append(out, ownerRule{owner: "\x00"})
+				continue
+			}
+			out = append(out, ownerRule{owner: owner, repo: repo})
+		}
+	}
+	return out
+}
+
+func validateArgs(args map[string]any) error {
+	if len(args) > 32 {
+		return errors.New("too many arguments")
+	}
+	for key, value := range args {
+		if key == "" || len(key) > 128 || strings.ContainsRune(key, 0) {
+			return errors.New("invalid argument name")
+		}
+		text, ok := value.(string)
+		if !ok {
+			continue
+		}
+		if strings.ContainsRune(text, 0) || len(text) > 4096 {
+			return errors.New("invalid argument")
+		}
+	}
+	return nil
+}
+
+func reservedName(name string) bool {
+	switch name {
+	case "get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage",
+		"remember", "forget", "update_code_graph", "submit_reflection":
+		return true
+	default:
+		return false
+	}
 }
 
 func ownerRules(owners []string) []ownerRule {
@@ -445,7 +505,7 @@ func mutating(name string) bool {
 		"uninstall": true, "update": true, "write": true,
 	}
 	for _, part := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
-		return r == '_' || r == '-'
+		return r == '_' || r == '-' || r == '.'
 	}) {
 		if deny[part] {
 			return true

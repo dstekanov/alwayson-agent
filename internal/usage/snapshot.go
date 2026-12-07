@@ -105,7 +105,7 @@ func (t *Tracker) Snapshot() Snapshot {
 		fresh = t.loadedAt
 	}
 	out := Snapshot{
-		Note:        "Costs are estimates from price table " + PriceTable + ". They are not an invoice and not the provider quota. Caps are local --model-limit settings; 0 means unlimited.",
+		Note:        "Costs are estimates from price table " + PriceTable + ". They are not an invoice and not the provider quota. With no --model-limit the baseline is rpm 20, rph 200, rpd 500, tpm 200000, tph 1000000, tpd 2000000, vpd 30, cpd unlimited. 0 on a field is unlimited. Token caps count settled usage; output is known only after the call.",
 		PriceTable:  PriceTable,
 		Namespace:   t.cfg.Namespace,
 		Workspace:   t.cfg.Workspace,
@@ -130,6 +130,7 @@ func (t *Tracker) Snapshot() Snapshot {
 func (t *Tracker) modelSnap(model string, now time.Time) ModelSnap {
 	day := t.ensureDay(model, now)
 	min := t.ensureMinute(model, now)
+	hour := t.ensureHour(model, now)
 	lim := resolveLimit(model, t.cfg.Defaults, t.cfg.PerModel)
 	usd, status := quote(model, day.All)
 	price, known := priceFor(model)
@@ -161,6 +162,8 @@ func (t *Tracker) modelSnap(model string, now time.Time) ModelSnap {
 	switch {
 	case t.blocked[key]:
 		snap.Persist = "ambiguous"
+	case t.cleanup[key]:
+		snap.Persist = "cleanup-pending"
 	case t.dirty[key]:
 		snap.Persist = "dirty"
 	case snap.Version > 0:
@@ -169,11 +172,16 @@ func (t *Tracker) modelSnap(model string, now time.Time) ModelSnap {
 		snap.Persist = "memory"
 	}
 	holds, holdTk := t.holdsFor(model, now)
+	hourHolds := t.holdsBetween(model, hour.Start, hour.Start.Add(time.Hour))
 	minReset := min.Start.Add(time.Minute).Format(time.RFC3339)
+	hourReset := hour.Start.Add(time.Hour).Format(time.RFC3339)
 	nextDay := dayReset(now).Format(time.RFC3339)
 	snap.Caps["rpm"] = capSnap(int64(lim.RPM), min.Counts.Requests+int64(holds), minReset)
 	snap.Caps["tpm"] = capSnap(lim.TPM, min.Counts.capTokens()+holdTk, minReset)
+	snap.Caps["rph"] = capSnap(int64(lim.RPH), hour.Counts.Requests+int64(hourHolds), hourReset)
+	snap.Caps["tph"] = capSnap(lim.TPH, hour.Counts.capTokens(), hourReset)
 	snap.Caps["rpd"] = capSnap(int64(lim.RPD), day.All.Requests+int64(t.holdsDay(model, now)), nextDay)
+	snap.Caps["tpd"] = capSnap(lim.TPD, day.All.capTokens(), nextDay)
 	snap.Caps["vpd"] = capSnap(int64(lim.VoiceMin*float64(time.Minute)), day.All.VoiceNs, nextDay)
 	if lim.CostPerDay > 0 && status == "estimated" {
 		snap.Caps["cpd"] = capSnap(int64(lim.CostPerDay*1e6+0.5), int64(usd*1e6+0.5), nextDay)
@@ -218,9 +226,11 @@ func toSet(keys []string) map[string]bool {
 
 func limitations() []string {
 	return []string{
-		"One writer. Two processes that flush the same day can leave two notes at one version; that key is ambiguous and is not summed.",
+		"One writer per usage key. A note with a different writer is not deleted and blocks a new write for that key.",
 		"A crash before a flush drops the counts since the last stored version. A crash after remember succeeds is recovered by the note hash.",
-		"Minute windows are process memory and reset on restart. The UTC day counters are reloaded.",
+		"Minute and hour windows are process memory and reset on restart. The UTC day counters are reloaded.",
+		"Token caps use settled totals. Output tokens are known only after the call, so that call can finish above the cap.",
+		"A usage search that does not report a complete selected set is not treated as the whole set. Older notes stay.",
 		"Usage notes are counters. They are not evidence and their text is not sent to a model.",
 	}
 }

@@ -19,6 +19,7 @@ import (
 	mcpclient "github.com/dstekanov/alwayson-learn/internal/mcp/client"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
 	"github.com/dstekanov/alwayson-learn/internal/prompt"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 	"github.com/dstekanov/alwayson-learn/internal/xray"
 )
 
@@ -833,6 +834,29 @@ func (r *Runner) stateFP() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.state.lastFP
+}
+
+type refuseModel struct{}
+
+func (refuseModel) Generate(context.Context, Request) (Response, error) {
+	return Response{}, errors.New("model was called")
+}
+
+func TestReflectionCapSkipsTheModel(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	tr := usage.New(usage.Config{Defaults: usage.Limit{RPM: 1}, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	lease, err := tr.Begin("gemini-3.8-flash", usage.ComponentReflection, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Finish(lease, usage.Actual{})
+	runner := New(Config{Model: "gemini-3.8-flash", CallTimeout: time.Second, Now: func() time.Time { return now }}, Deps{Model: refuseModel{}, Usage: tr}, zerolog.Nop())
+	if _, err := runner.callModel(context.Background(), "system", nil, "", nil); err == nil {
+		t.Fatal("capped reflection called the model")
+	}
+	if tr.Snapshot().Models[0].Requests != 1 {
+		t.Fatalf("requests = %d", tr.Snapshot().Models[0].Requests)
+	}
 }
 
 func (m *memFake) RememberOnce(_ context.Context, text, _ string, attrs string) (xray.Remembered, error) {

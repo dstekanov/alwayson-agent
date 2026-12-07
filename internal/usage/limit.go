@@ -15,12 +15,28 @@ const PriceTable = "learn-2026-12-06"
 
 // Limit is one model's local cap. Zero on a field means that field is unlimited.
 // These are process settings. They are not the provider's quota.
+// A token cap is checked against settled usage. Output tokens are known only
+// after the call, so one call can finish above the cap. The next call is refused.
 type Limit struct {
 	RPM        int
-	TPM        int64
+	RPH        int
 	RPD        int
+	TPM        int64
+	TPH        int64
+	TPD        int64
 	VoiceMin   float64
 	CostPerDay float64
+}
+
+// DefaultLimit is the reference cap from alwayson internal/usage/limit.go
+// at 62aaf8a (blob 6d19cf9b). Cost per day stays 0, which is unlimited.
+// An all-unlimited learning profile sets every field to 0.
+func DefaultLimit() Limit {
+	return Limit{
+		RPM: 20, RPH: 200, RPD: 500,
+		TPM: 200_000, TPH: 1_000_000, TPD: 2_000_000,
+		VoiceMin: 30,
+	}
 }
 
 // Price is the published estimate for one model. Unknown fields stay unused.
@@ -34,11 +50,14 @@ type Price struct {
 }
 
 // ParseLimits reads repeatable --model-limit values.
-// The form is name=rpm:10,tpm:200000,rpd:500,vpd:30,cpd:2.
+// The form is name=rpm:20,rph:200,rpd:500,tpm:200000,tph:1000000,tpd:2000000,vpd:30,cpd:0.
 // The name "default" or "*" replaces the baseline for models without their own entry.
-// A later flag for the same name overlays the fields it sets.
-// The baseline starts unlimited. 0 on a field means unlimited.
+// A later flag for the same name overlays only the fields it sets.
+// With no flags the baseline is DefaultLimit. 0 on a field means unlimited.
+// The all-unlimited learning profile is one flag:
+// default=rpm:0,rph:0,rpd:0,tpm:0,tph:0,tpd:0,vpd:0,cpd:0.
 func ParseLimits(specs []string) (defaults Limit, perModel map[string]Limit, err error) {
+	defaults = DefaultLimit()
 	perModel = map[string]Limit{}
 	for _, spec := range specs {
 		name, fields, err := splitSpec(spec)
@@ -67,22 +86,32 @@ func ParseLimits(specs []string) (defaults Limit, perModel map[string]Limit, err
 
 func applyField(lim *Limit, k, v string) error {
 	switch k {
-	case "rpm", "rpd":
+	case "rpm", "rph", "rpd":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
 			return fmt.Errorf("invalid %s=%s", k, v)
 		}
-		if k == "rpm" {
+		switch k {
+		case "rpm":
 			lim.RPM = n
-		} else {
+		case "rph":
+			lim.RPH = n
+		default:
 			lim.RPD = n
 		}
-	case "tpm":
+	case "tpm", "tph", "tpd":
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n < 0 {
-			return fmt.Errorf("invalid tpm=%s", v)
+			return fmt.Errorf("invalid %s=%s", k, v)
 		}
-		lim.TPM = n
+		switch k {
+		case "tpm":
+			lim.TPM = n
+		case "tph":
+			lim.TPH = n
+		default:
+			lim.TPD = n
+		}
 	case "vpd", "voice", "voice_min":
 		n, err := strconv.ParseFloat(v, 64)
 		if err != nil || n < 0 {
@@ -96,7 +125,7 @@ func applyField(lim *Limit, k, v string) error {
 		}
 		lim.CostPerDay = n
 	default:
-		return fmt.Errorf("unknown field %q (want rpm, tpm, rpd, vpd, cpd)", k)
+		return fmt.Errorf("unknown field %q (want rpm, rph, rpd, tpm, tph, tpd, vpd, cpd)", k)
 	}
 	return nil
 }

@@ -11,15 +11,44 @@ The demo X-Ray is a second snapshot server. It does not replace the server on `1
 | kind | v0.33.0, cluster `alwayson-learn`, node `kindest/node:v1.37.0` |
 | Kubernetes | server v1.37.0, client v1.37.3, API `https://127.0.0.1:62961` |
 | Embeddings | `llama-server` 0.9.0, PID 49764, `127.0.0.1:18091`, alias `nomic-embed-text` |
-| Original X-Ray | `bin/xray graph serve-snapshots`, PID 18600, `127.0.0.1:18086`, maps `.xray-learn/maps/` |
-| Demo X-Ray | PID 75026, `127.0.0.1:18087`, maps `.xray-learn/demo-maps/` |
-| X-Ray binary | `bin/xray`, `graph version` prints `dev`, source `71259c04be9cc7657409224867ebe07da906fcaa` |
+| Original X-Ray at demo time | `bin/xray graph serve-snapshots`, PID 18600, `127.0.0.1:18086`, maps `.xray-learn/maps/` |
+| Demo X-Ray at demo time | PID 75026, `127.0.0.1:18087`, maps `.xray-learn/demo-maps/` |
+| X-Ray binary at demo time | `bin/xray`, `graph version` prints `dev`, source `71259c04be9cc7657409224867ebe07da906fcaa` |
 | Kubernetes MCP | v0.1.3, PID 17032, `127.0.0.1:18097` |
 | GitHub MCP | 2.3.0, PID 17012, `127.0.0.1:18096` |
 | Demo agent | PID 76565, `http://127.0.0.1:18114/` |
 | Existing agents left running | PIDs 22739, 13514, 25475 on `18110`, `18111`, `18113` |
 
-`./bin/xray graph version` prints `dev` because that binary was built without a version ldflag. The module string recorded when it was built is `v2.0.0-20261111134130-71259c04be9c`.
+Those X-Ray PIDs are the demo-day processes. Prompt 18 replaced both listeners. The processes now on those ports are in the next section. Do not signal PID 18600 or 75026.
+
+`./bin/xray graph version` prints `dev` because that binary was built without a version ldflag. The module string recorded when it was built is `v2.0.0-20261111134130-71259c04be9c`. `bin/xray` is the rollback binary. The listeners use `bin/xray-v2.12.0`.
+
+## Current X-Ray after Prompt 18
+
+Checked 2026-12-06 14:31 `-06:00`. kubectl's current context was `docker-desktop`. Both listeners are `bin/xray-v2.12.0` (`graph version` prints `v2.12.0`, commit `1173cbb7335e6eeb4a2896a3ba600f87d33a53d5`). SHA-256 `bd5f5f032b927d1c686f847626d6bc829d9d0d9516afd9555d3d642b4550c1f4`. There is no `-store-path` and no `-store`. Notes stay in the snapshot files of the working copy.
+
+| Port | PID | Snapshot directory |
+|---|---|---|
+| `127.0.0.1:18086` | 82668 | `.xray-learn/v212-run/maps` |
+| `127.0.0.1:18087` | 81829 | `.xray-learn/v212-run/demo-maps` |
+
+The original directories `.xray-learn/maps` and `.xray-learn/demo-maps` are not open by either process. Quiesced copies are in `.xray-learn/backup-v212-20261206/`. The agents on `18110` (PID 22739) and `18114` (PID 28198) were not restarted.
+
+To start the demo listener again, use the working copy and the v2.12.0 binary. Do not point `bin/xray` and `bin/xray-v2.12.0` at the same directory.
+
+```bash
+./bin/xray-v2.12.0 graph serve-snapshots \
+  -snapshot-dir .xray-learn/v212-run/demo-maps -writable \
+  -memory-map session -memory-ttl 7d -skills-map= \
+  -addr 127.0.0.1:18087 \
+  -embedding-endpoint http://127.0.0.1:18091 \
+  -embedding-model nomic-embed-text -embedding-dims 256 \
+  -embedding-max-input-chars 8192 -embedding-max-input-tokens 2048
+```
+
+The course listener is the same command with `-snapshot-dir .xray-learn/v212-run/maps` and `-addr 127.0.0.1:18086`.
+
+Rollback keeps the post-cutover notes. `SIGTERM` the v2.12.0 pid, then start `./bin/xray` with the original directory (`.xray-learn/maps` or `.xray-learn/demo-maps`). Notes written after the cutover are only in `.xray-learn/v212-run/`. Leave that directory in place. The two notes from this upgrade are `session//memory/20261206T202925.404Z-p18-cutover-18086.md::20261206T202925.404Z-p18-cutover-18086` and `session//memory/20261206T202738.849Z-p18-cutover-18087.md::20261206T202738.849Z-p18-cutover-18087`. Copying a working file back over the original is a separate choice; the rollback command above does not do it.
 
 ## Prerequisites
 
@@ -140,6 +169,8 @@ The build wrote 6 nodes and 3 edges. Names match the Pod objects the kubelet put
 The learning entries `web-0`, `payments`, and `web` are in the same file so the demo catalog still contains them. `testdata/xray/catalog.json` is unchanged, and the agents on `18110`, `18111`, and `18113` still read that file.
 
 ## 5. Demo X-Ray
+
+The command below is the demo-day start. The listener now running is `bin/xray-v2.12.0` with `-snapshot-dir .xray-learn/v212-run/demo-maps`. Starting this older command while that process is up would put two writers on `.xray-learn/demo-maps` only if the port were free and the directory were the live one; do not start it against a directory another process already has open.
 
 ```bash
 ./bin/xray graph serve-snapshots \
@@ -273,44 +304,58 @@ The new pod was Ready, image `nginx:1.27-alpine`, and `wget` inside it returned 
 
 Stop the demo only. Look up the listener and signal that pid. Do not signal PIDs on `18086`, `18091`, `18110`, `18111`, or `18113`.
 
+The demo-day processes were PID 76565 and PID 75026. The demo X-Ray now listening is PID 81829 (`bin/xray-v2.12.0`). The demo agent is PID 28198. Signal the pid that `lsof` reports, not these historical numbers, if they have changed again.
+
 ```bash
 kill -TERM 76565
 kill -TERM 75026
 ```
 
-`SIGTERM` on the demo X-Ray flushes `.xray-learn/demo-maps/session.graph.gob.gz`. The original directory is not in that process.
+`SIGTERM` on the current demo X-Ray flushes `.xray-learn/v212-run/demo-maps/session.graph.gob.gz`. `.xray-learn/demo-maps` is the untouched rollback copy and is not open by that process.
 
-Start again with the same `serve-snapshots` and `alwayson` commands. Skip `servicemap` unless `deploy/shop/catalog.json` changed. The running server does not reload a catalog snapshot that is replaced on disk.
+Start again with `bin/xray-v2.12.0` and `-snapshot-dir .xray-learn/v212-run/demo-maps`, as in the current-listener section. Skip `servicemap` unless `deploy/shop/catalog.json` changed. The running server does not reload a catalog snapshot that is replaced on disk.
 
-To rebuild the demo catalog without touching the original maps:
+To rebuild the demo catalog, stop the `18087` process first, then write only the working copy:
 
 ```bash
-./bin/xray graph servicemap \
+./bin/xray-v2.12.0 graph servicemap \
   -in deploy/shop/catalog.json -label catalog \
-  -snapshot-dir .xray-learn/demo-maps \
+  -snapshot-dir .xray-learn/v212-run/demo-maps \
   -summary "alwayson-learn demo: shop-frontend-0, shop-backend-0, shop-postgres-0, plus the learning web-0, web, and payments entries" \
   -embedding-endpoint http://127.0.0.1:18091 \
   -embedding-model nomic-embed-text -embedding-dims 256 \
   -embedding-max-input-chars 8192 -embedding-max-input-tokens 2048
 ```
 
-Then `SIGTERM` only the `18087` process and start `serve-snapshots` again.
+Then start `bin/xray-v2.12.0 graph serve-snapshots` on that same directory. Do not run `servicemap` into a directory a live server still has open.
 
-Stopping the whole learning stack is a separate choice. Order: demo agent, demo X-Ray, the agents on `18110`, `18111`, and `18113`, then the original X-Ray on `18086`, then the embedder on `18091`. Leave the other lab's ports alone. `SIGTERM` is the flush for a snapshot server. `SIGKILL` skips that flush.
+Stopping the whole learning stack is a separate choice. Order: demo agent, demo X-Ray, the agents on `18110`, `18111`, and `18113`, then the course X-Ray on `18086`, then the embedder on `18091`. Both X-Ray processes are `bin/xray-v2.12.0`. Leave the other lab's ports alone. `SIGTERM` is the flush for a snapshot server. `SIGKILL` skips that flush.
 
 ## Instructor X-Ray v2.12.0
 
-[v2.12.0](https://github.com/triageagent-dev/x-ray/releases/tag/v2.12.0) was published 2026-12-04. [docs/graph.md](https://github.com/triageagent-dev/x-ray/blob/v2.12.0/docs/graph.md) at that tag describes four surfaces. This binary is the earlier commit `71259c04` and was not replaced.
+[v2.12.0](https://github.com/triageagent-dev/x-ray/releases/tag/v2.12.0) was published 2026-12-04. The tag peels to commit `1173cbb7335e6eeb4a2896a3ba600f87d33a53d5`. [docs/graph.md](https://github.com/triageagent-dev/x-ray/blob/v2.12.0/docs/graph.md) at that tag describes four surfaces. Prompt 18 replaced the listeners with that tag. `bin/xray` (commit `71259c04`) is still on disk for rollback and is not the process on `18086` or `18087`.
 
 | Surface | v2.12.0 | This run |
 |---|---|---|
-| Memory server | `xray` with no `graph` subcommand. `MemoryCell` storage, OAuth unless `--dev`, HTTP `:8080`, MCP `:8083`, bearer required. | Not started. A plain `xray version` attempt starts that server and exits without an OAuth provider. This agent rejects a credential header, so that MCP is not the client it dials. |
-| Snapshot server | `xray graph serve-snapshots`, default `127.0.0.1:8085`. `-writable` enables `remember` into the notes map. | The working mode. Original server `127.0.0.1:18086`. Demo server `127.0.0.1:18087`. No token on loopback. |
-| Tenant endpoint | `/mcp/t/<name>` serves map `mem.<name>`. `/mcp/admin` manages tenants. Requires `-store-path` or `-store`. Without those flags, v2.12.0 also leaves notes in the snapshot files. | Not in this binary's running command. Not enabled. The demo session file was not imported. |
-| Graph UI | `/ui` on the snapshot server. A browser with `-auth-token-file` signs in at `/login`. The cookie holds a session id. | `/ui` on `18087` returned 200 with no token. The page loaded the catalog, 6 nodes and 3 edges. |
+| Memory server | `xray` with no `graph` subcommand. `MemoryCell` storage, OAuth unless `--dev`, HTTP `:8080`, MCP `:8083`, bearer required. | Not started. This agent rejects a credential header, so that MCP is not the client it dials. |
+| Snapshot server | `xray graph serve-snapshots`, default `127.0.0.1:8085`. `-writable` enables `remember` into the notes map. With no `-store-path` and no `-store`, notes stay in the snapshot files. | The working mode. `bin/xray-v2.12.0` on `127.0.0.1:18086` and `127.0.0.1:18087`. No token on loopback. |
+| Tenant endpoint | `/mcp/t/<name>` serves map `mem.<name>`. `/mcp/admin` manages tenants. `-store-path` is the SQLite file. `-store=cells` is the Kubernetes MemoryCell store. `-require-token` turns on bearer auth. | Not passed. These are the next Lab 03 capabilities. This upgrade did not migrate notes. |
+| Graph UI | `/ui` on the snapshot server. A browser with `-auth-token-file` signs in at `/login`. The cookie holds a session id. | `/ui` on `18086` and `18087` returned 200 with no token. |
+
+The agent still dials only a loopback X-Ray URL and has no generic bearer path for a remote memory server. That guard was not changed. The abox chart at `den-vasyliev/abox` blob `b29cb3beda905af1594107a5eadd5c197cf3ea29` (`releases/xray.yaml`, chart 2.12.0, `-store=cells -require-token`) was not deployed.
 
 The agent UI on `18114` is this repository's process, not the X-Ray graph page.
 
+## Usage caps after Prompt 18B
+
+A process built from this tree, with no `--model-limit`, admits at most 20 requests per minute, 200 per hour, and 500 per day, and 200000, 1000000, and 2000000 tokens on those same windows. Voice is 30 minutes per day. Cost per day stays unlimited. `0` on one field removes that cap. The all-unlimited learning profile is:
+
+```bash
+--model-limit=default=rpm:0,rph:0,rpd:0,tpm:0,tph:0,tpd:0,vpd:0,cpd:0
+```
+
+PID 28198 was not restarted, so `18114` keeps the caps of the binary it is already running. A later restart picks up the new defaults unless this flag is set.
+
 ## Experiment
 
-Edit `blast_radius` for `shop-frontend-0` in `deploy/shop/catalog.json`. Run `servicemap` into `.xray-learn/demo-maps` only, then restart the process on `18087`. The next Warning whose involved name is `shop-frontend-0` uses the new blast. The file `.xray-learn/maps/catalog.graph.gob.gz` and the process on `18086` stay as they are. Put the blast back to `0.30` afterward if the warning threshold demonstration should stay the same.
+Edit `blast_radius` for `shop-frontend-0` in `deploy/shop/catalog.json`. `SIGTERM` only the process on `18087`, run `servicemap` into `.xray-learn/v212-run/demo-maps`, then start `bin/xray-v2.12.0` on that same directory. Do not write the catalog into `.xray-learn/demo-maps` or `.xray-learn/maps` while those files are the rollback copies. The process on `18086` stays up. Put the blast back to `0.30` afterward if the warning threshold demonstration should stay the same.

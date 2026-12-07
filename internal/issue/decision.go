@@ -9,7 +9,8 @@ type Measured struct {
 }
 
 // Decision is the one settled model check for an issue, or a fallback that
-// left the starting rank in place.
+// left the starting rank in place. Generation is the observation revision of
+// the snapshot that was scored. The issue may have a later revision.
 type Decision struct {
 	State       string
 	Generation  uint64

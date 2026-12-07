@@ -21,7 +21,7 @@ On 2026-12-06 the kind node container came back after Docker Desktop was started
 | Log | `/tmp/alwayson-learn-trial/b3.log` |
 | Stop | `kill -TERM 13514` |
 
-Caps are unlimited unless `--model-limit` is set. The first reflection check waits 10 minutes. Usage snapshots reload after the x-ray dial finishes.
+With no `--model-limit`, caps are rpm 20, rph 200, rpd 500, tpm 200000, tph 1000000, tpd 2000000, and 30 voice minutes per day. Cost per day stays unlimited. `0` on a field is unlimited. The all-unlimited learning profile is `--model-limit=default=rpm:0,rph:0,rpd:0,tpm:0,tph:0,tpd:0,vpd:0,cpd:0`. A process started before this change keeps the caps it was built with until it is restarted. The first reflection check waits 10 minutes. Usage snapshots reload after the x-ray dial finishes.
 
 ## Batch 2 process
 

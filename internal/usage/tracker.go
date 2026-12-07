@@ -1,10 +1,12 @@
 // Package usage counts Gemini attempts for decision, reflection, chat, and voice.
 //
 // A call checks the settled counters, then records the provider result after
-// the call. In-flight calls are not reserved against the cap. Caps are local
-// flags. Zero means unlimited, which is the process default. Costs use
-// PriceTable and are not an invoice. A model or a token split that is not in
-// the table stays unknown.
+// the call. In-flight calls are not reserved against the cap, and the check
+// itself is serialized. Zero on a field means unlimited. With no --model-limit
+// the baseline is DefaultLimit. Costs use PriceTable and are not an invoice.
+// A model or a token split that is not in the table stays unknown. Output
+// tokens are added only after the provider reports them, so a token cap is
+// not a guarantee on the call that is in flight.
 package usage
 
 import (
@@ -104,11 +106,14 @@ type Tracker struct {
 	holds     map[int64]*hold
 	days      map[string]*dayBucket
 	minutes   map[string]*minBucket
+	hours     map[string]*hourBucket
+	keyLocks  sync.Map
 	capped    []CapEvent
 	committed map[string]int
 	dirty     map[string]bool
 	pending   map[string]pendingWrite
 	blocked   map[string]bool
+	cleanup   map[string]bool
 	provider  map[string]string
 	started   time.Time
 	loadedAt  time.Time
@@ -167,6 +172,11 @@ type minBucket struct {
 	Counts counts
 }
 
+type hourBucket struct {
+	Start  time.Time
+	Counts counts
+}
+
 // CapEvent is one rejected reservation.
 type CapEvent struct {
 	At      time.Time `json:"at"`
@@ -197,10 +207,12 @@ func New(cfg Config) *Tracker {
 		holds:     map[int64]*hold{},
 		days:      map[string]*dayBucket{},
 		minutes:   map[string]*minBucket{},
+		hours:     map[string]*hourBucket{},
 		committed: map[string]int{},
 		dirty:     map[string]bool{},
 		pending:   map[string]pendingWrite{},
 		blocked:   map[string]bool{},
+		cleanup:   map[string]bool{},
 		provider:  map[string]string{},
 		started:   now,
 		source:    "memory",
@@ -292,6 +304,7 @@ func (t *Tracker) addLocked(model, component string, c counts, at time.Time) {
 	comp.add(c)
 	day.Components[component] = comp
 	t.ensureMinute(model, at).Counts.add(c)
+	t.ensureHour(model, at).Counts.add(c)
 	t.dirty[t.dayKey(model, day.Day)] = true
 	t.gen++
 }
@@ -300,7 +313,9 @@ func (t *Tracker) allow(model, component string, now time.Time) error {
 	lim := resolveLimit(model, t.cfg.Defaults, t.cfg.PerModel)
 	day := t.ensureDay(model, now)
 	min := t.ensureMinute(model, now)
+	hour := t.ensureHour(model, now)
 	minReset := min.Start.Add(time.Minute)
+	hourReset := hour.Start.Add(time.Hour)
 	nextDay := dayReset(now)
 	if err := t.reject(model, component, "rpm", "minute", min.Counts.Requests, int64(lim.RPM), minReset, now); err != nil {
 		return err
@@ -308,7 +323,16 @@ func (t *Tracker) allow(model, component string, now time.Time) error {
 	if err := t.reject(model, component, "tpm", "minute", min.Counts.capTokens(), lim.TPM, minReset, now); err != nil {
 		return err
 	}
+	if err := t.reject(model, component, "rph", "hour", hour.Counts.Requests, int64(lim.RPH), hourReset, now); err != nil {
+		return err
+	}
+	if err := t.reject(model, component, "tph", "hour", hour.Counts.capTokens(), lim.TPH, hourReset, now); err != nil {
+		return err
+	}
 	if err := t.reject(model, component, "rpd", "day", day.All.Requests, int64(lim.RPD), nextDay, now); err != nil {
+		return err
+	}
+	if err := t.reject(model, component, "tpd", "day", day.All.capTokens(), lim.TPD, nextDay, now); err != nil {
 		return err
 	}
 	if lim.VoiceMin > 0 && component == ComponentVoice {
@@ -334,6 +358,16 @@ func (t *Tracker) reject(model, component, code, window string, used, cap int64,
 	err := &CapError{Model: model, Limit: code, Window: window, Reset: reset, Used: used, Cap: cap}
 	t.noteCap(now, component, err)
 	return err
+}
+
+func (t *Tracker) holdsBetween(model string, start, end time.Time) int {
+	n := 0
+	for _, h := range t.holds {
+		if h.model == model && !h.at.Before(start) && h.at.Before(end) {
+			n++
+		}
+	}
+	return n
 }
 
 func (t *Tracker) holdsDay(model string, now time.Time) int {
@@ -388,6 +422,16 @@ func (t *Tracker) ensureMinute(model string, now time.Time) *minBucket {
 	if b == nil || !b.Start.Equal(start) {
 		b = &minBucket{Start: start}
 		t.minutes[model] = b
+	}
+	return b
+}
+
+func (t *Tracker) ensureHour(model string, now time.Time) *hourBucket {
+	start := now.UTC().Truncate(time.Hour)
+	b := t.hours[model]
+	if b == nil || !b.Start.Equal(start) {
+		b = &hourBucket{Start: start}
+		t.hours[model] = b
 	}
 	return b
 }

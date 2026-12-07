@@ -130,7 +130,7 @@ func TestRecordMemoryDoesNotChangeTheCount(t *testing.T) {
 	}
 }
 
-func TestApplyDecisionIsConditionalOnGeneration(t *testing.T) {
+func TestApplyDecisionSurvivesAnAppendAndRejectsASecondWrite(t *testing.T) {
 	s := NewStore()
 	now := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
 	key := Key{Workspace: "ws", Cluster: "c", Service: "web-0", Reason: "LearnHigh", InvolvedKind: "Pod", InvolvedName: "web-0"}
@@ -138,27 +138,77 @@ func TestApplyDecisionIsConditionalOnGeneration(t *testing.T) {
 	if opened.Issue.Generation != 1 || opened.Issue.StartingSeverity != Warning {
 		t.Fatalf("opened = %+v", opened.Issue)
 	}
-	updated, status := s.ApplyDecision(opened.Issue.ID, 1, DecisionUpdate{
-		State: DecisionApplied, Verdict: Info, Severity: Warning,
-		Probability: Measured{Value: 0.2, OK: true}, Confidence: Measured{Value: 0.2, OK: true},
-	}, now.Add(time.Second))
-	if status != ApplyWritten || updated.Severity != Warning || updated.StartingSeverity != Warning {
-		t.Fatalf("status=%v issue=%+v", status, updated)
-	}
-	if updated.StartingSeverity != Warning || updated.Decision.Probability.Value != 0.2 || !updated.Decision.Confidence.OK {
-		t.Fatalf("starting rank changed: %+v", updated)
-	}
-	again, status := s.ApplyDecision(opened.Issue.ID, 1, DecisionUpdate{State: DecisionApplied, Severity: Critical, Verdict: Critical}, now)
-	if status != ApplySettled || again.Severity != Warning {
-		t.Fatalf("second write status=%v severity=%s", status, again.Severity)
-	}
 	appended := s.OpenOrAppend(key, "proc", sampleService(), ref("uid-1", "2", 4, now), Critical, now)
-	if appended.Issue.Generation != 2 || appended.Issue.Severity != Warning || appended.Issue.StartingSeverity != Warning {
+	if appended.Issue.Generation != 2 || len(appended.Issue.Events) != 2 || appended.Issue.Severity != Warning {
 		t.Fatalf("append = %+v", appended.Issue)
 	}
-	late, status := s.ApplyDecision(opened.Issue.ID, 1, DecisionUpdate{State: DecisionApplied, Severity: Critical, Verdict: Critical}, now)
-	if status != ApplyStale || late.Severity != Warning || late.Generation != 2 {
-		t.Fatalf("stale status=%v issue=%+v", status, late)
+	updated, status := s.ApplyDecision(opened.Issue.ID, 1, DecisionUpdate{
+		State: DecisionApplied, Verdict: Critical, Severity: Critical,
+		Probability: Measured{Value: 0.2, OK: true}, Confidence: Measured{Value: 0.2, OK: true},
+	}, now.Add(time.Second))
+	if status != ApplyWritten || updated.Severity != Critical || updated.StartingSeverity != Warning || updated.Generation != 2 {
+		t.Fatalf("status=%v issue=%+v", status, updated)
+	}
+	if updated.Decision.Generation != 1 || len(updated.Events) != 2 {
+		t.Fatalf("provenance or events lost: %+v", updated)
+	}
+	again, status := s.ApplyDecision(opened.Issue.ID, 2, DecisionUpdate{State: DecisionApplied, Severity: Info, Verdict: Info}, now)
+	if status != ApplySettled || again.Severity != Critical {
+		t.Fatalf("second write status=%v severity=%s", status, again.Severity)
+	}
+	_, status = s.ApplyDecision("missing", 1, DecisionUpdate{State: DecisionApplied, Severity: Critical, Verdict: Critical}, now)
+	if status != ApplyMissing {
+		t.Fatalf("missing status=%v", status)
+	}
+	if _, ok := s.Close(opened.Issue.ID, now); !ok {
+		t.Fatal("close failed")
+	}
+	closed, status := s.ApplyDecision(opened.Issue.ID, 2, DecisionUpdate{State: DecisionApplied, Severity: Info, Verdict: Info}, now)
+	if status != ApplyInactive || closed.Status != StatusClosed || closed.Severity != Critical {
+		t.Fatalf("closed status=%v issue=%+v", status, closed)
+	}
+	other := s.OpenOrAppend(Key{Workspace: "ws", Cluster: "c", Service: "web", Reason: "LearnHigh", InvolvedKind: "Pod", InvolvedName: "web"}, "proc", sampleService(), ref("uid-m", "1", 1, now), Warning, now)
+	dst := s.OpenOrAppend(Key{Workspace: "ws", Cluster: "c", Service: "pay", Reason: "LearnHigh", InvolvedKind: "Pod", InvolvedName: "pay"}, "proc", sampleService(), ref("uid-d", "1", 1, now), Warning, now)
+	if _, _, ok := s.Merge(other.Issue.ID, dst.Issue.ID, now); !ok {
+		t.Fatal("merge failed")
+	}
+	merged, status := s.ApplyDecision(other.Issue.ID, 1, DecisionUpdate{State: DecisionApplied, Severity: Critical, Verdict: Critical}, now)
+	if status != ApplyInactive || merged.Status != StatusMerged || merged.Decision.State != "" {
+		t.Fatalf("merged status=%v issue=%+v", status, merged)
+	}
+}
+
+func TestConcurrentSettlementWritesOnce(t *testing.T) {
+	s := NewStore()
+	now := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	key := Key{Workspace: "ws", Cluster: "c", Service: "web-0", Reason: "LearnHigh", InvolvedKind: "Pod", InvolvedName: "web-0"}
+	opened := s.OpenOrAppend(key, "proc", sampleService(), ref("uid-1", "1", 1, now), Warning, now)
+	var wg sync.WaitGroup
+	statuses := make(chan ApplyStatus, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, status := s.ApplyDecision(opened.Issue.ID, 1, DecisionUpdate{State: DecisionApplied, Severity: Critical, Verdict: Critical}, now)
+			statuses <- status
+		}()
+	}
+	wg.Wait()
+	close(statuses)
+	written := 0
+	for status := range statuses {
+		if status == ApplyWritten {
+			written++
+		} else if status != ApplySettled {
+			t.Fatalf("status=%v", status)
+		}
+	}
+	if written != 1 {
+		t.Fatalf("written=%d", written)
+	}
+	got, _ := s.Get(opened.Issue.ID)
+	if got.Severity != Critical || got.Decision.State != DecisionApplied {
+		t.Fatalf("issue=%+v", got)
 	}
 }
 

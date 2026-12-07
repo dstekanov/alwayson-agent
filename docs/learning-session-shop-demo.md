@@ -4,6 +4,44 @@
 
 Перша частина нижче описує зрив `shop-frontend` і ручну подію `LearnDecision`. Друге демо, зрив `shop-backend` о 13:39, записане в кінці файлу. Номери `iss-1`…`iss-4` у тій частині належать процесу, перезапущеному о 13:15 (PID 28198). Таблиця номерів на початку належить попереднім процесам.
 
+## Агент не є подом
+
+`./bin/alwayson` це звичайний процес на Mac. Усередині kind живуть лише робочі поди. На перевірці 2026-12-06 ввечері в namespace `shop` були `shop-frontend-0`, `shop-backend-0` і `shop-postgres-0`, усі Running. У namespace `alwayson-learn` подів не було.
+
+Демо-агент у той момент був PID `28198`, прапорець `--namespace shop`, UI на `http://127.0.0.1:18114`. Поруч працював другий такий самий бінарник, PID `22739`, порт `18110`, namespace `alwayson-learn`. Shop-події йому не потрапляють. Поточний контекст kubectl лишався `docker-desktop`. Прапорець `--context kind-alwayson-learn` читає цей контекст з локального kubeconfig і не перемикає його.
+
+Watch не йде через Kubernetes MCP. Процес сам тримає довге з’єднання з API-сервером усередині вузла kind і дивиться лише `events.k8s.io/v1` у своєму namespace. Kubelet пише Warning в API, watch доставляє її процесу. Далі все відбувається на ноутбуці:
+
+1. Подія проходить dedup.
+2. Ім’я пода шукається в каталозі X-Ray. X-Ray теж локальний процес. Увечері 2026-12-06 на `127.0.0.1:18087` слухав `./bin/xray-v2.12.0 graph serve-snapshots`, каталог демо-карт. Окремий `xray-v2.12.0` слухав `127.0.0.1:18086`.
+3. Blast із каталогу дає стартову severity. У `gemini-decision-1` blast не відправляється.
+4. Issue живе в пам’яті цього процесу. В etcd його немає. Після рестарту номери починаються знову.
+5. Для нового issue один виклик `gemini-decision-1`.
+6. Той самий процес віддає сторінку UI.
+
+Чат із кластером, коли MCP піднятий, ходить окремо через локальний `kubernetes-mcp-server`. Це не шлях, яким приходять події.
+
+```mermaid
+flowchart LR
+  subgraph mac [Mac, звичайні процеси]
+    AG["alwayson :18114"]
+    XR["X-Ray :18087"]
+    UI["браузер :18114"]
+  end
+  subgraph kind [kind alwayson-learn]
+    API["Kubernetes API"]
+    FE["pod shop-frontend-0"]
+    BE["pod shop-backend-0"]
+    PG["pod shop-postgres-0"]
+  end
+  FE -->|"kubelet пише Warning"| API
+  BE --> API
+  PG --> API
+  API -->|"watch events.k8s.io"| AG
+  AG -->|"lookup і remember"| XR
+  UI --> AG
+```
+
 ## Номери issue
 
 Номер `iss-1` живе лише в пам’яті одного процесу. Каталог, severity і reason від номера не залежать. Перший процес побачив спочатку `Unhealthy`, тому в нього `iss-1` був readiness, а `iss-2` був зрив pull. Той процес зупинили. Поточний процес прочитав ті самі події з API в іншому порядку.

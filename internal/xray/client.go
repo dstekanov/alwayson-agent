@@ -14,8 +14,9 @@
 // the map named in the remember tool description. This client reads
 // that description and refuses to write when it is not --xray-memory-map.
 //
-// update_code_graph and forget are refused here. A duplicate Event UID
-// is left in place; it is not replaced.
+// update_code_graph is refused. forget is refused except ForgetUsageNote,
+// which deletes one verified usage note after reading it back. A duplicate
+// Event UID is left in place; it is not replaced.
 package xray
 
 import (
@@ -579,6 +580,10 @@ func (c *Client) callOnce(ctx context.Context, tool string, args map[string]any)
 	if tool == toolForget || tool == toolUpdate {
 		return nil, fmt.Errorf("refusing to call %s", tool)
 	}
+	return c.callRaw(ctx, tool, args)
+}
+
+func (c *Client) callRaw(ctx context.Context, tool string, args map[string]any) (map[string]any, error) {
 	if c == nil || c.caller == nil {
 		return nil, errors.New("x-ray client is not configured")
 	}
@@ -589,6 +594,48 @@ func (c *Client) callOnce(ctx context.Context, tool string, args map[string]any)
 		return nil, err
 	}
 	return decodeResult(res)
+}
+
+// ForgetUsageNote removes one usage note. The node is read first. The call
+// is refused unless the node is type=usage, carries this usage_key, and its
+// qn is in the configured memory map. This is not a general forget.
+func (c *Client) ForgetUsageNote(ctx context.Context, qn, usageKey string) error {
+	qn = strings.TrimSpace(qn)
+	usageKey = strings.TrimSpace(usageKey)
+	if c == nil {
+		return errors.New("x-ray client is not configured")
+	}
+	if qn == "" || usageKey == "" {
+		return errors.New("usage forget requires qn and usage_key")
+	}
+	if c.memory == "" || !strings.HasPrefix(qn, c.memory+"//") {
+		return errors.New("usage forget qn is outside the memory map")
+	}
+	if err := c.Discover(ctx); err != nil {
+		return err
+	}
+	if err := c.WriteAllowed(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	hasForget := c.tools[toolForget] != ""
+	c.mu.Unlock()
+	if !hasForget {
+		return errors.New("x-ray server has no forget tool")
+	}
+	body, err := c.callRaw(ctx, toolGetNode, map[string]any{"qn": qn})
+	if err != nil {
+		return err
+	}
+	note := noteFromFullNode(body)
+	if note.QN == "" {
+		note.QN = qn
+	}
+	if note.QN != qn || note.Attrs["type"] != "usage" || note.Attrs["usage_key"] != usageKey {
+		return errors.New("refusing to forget a note that is not this usage key")
+	}
+	_, err = c.callRaw(ctx, toolForget, map[string]any{"qn": qn})
+	return err
 }
 
 func isNodeMissing(err error) bool {

@@ -5,11 +5,17 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/dstekanov/alwayson-learn/internal/gemini"
+	"github.com/dstekanov/alwayson-learn/internal/mcp/client"
+	"github.com/dstekanov/alwayson-learn/internal/mcp/route"
 	"github.com/dstekanov/alwayson-learn/internal/prompt"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 type scriptModel struct {
@@ -293,6 +299,72 @@ func (m *captureModel) Generate(_ context.Context, req gemini.GenerateRequest) (
 	return gemini.GenerateResult{Text: "ok"}, nil
 }
 
+func TestCollidingUpstreamNameStaysOnTheInternalTool(t *testing.T) {
+	inner := &issueTools{}
+	src := &routeFake{tools: map[string][]client.ToolInfo{
+		"get": {{Name: "issues", ReadOnly: true, InputSchema: map[string]any{"type": "object"}}},
+	}}
+	up := route.New(src, route.Options{Allow: map[string][]string{"get": {"issues"}}})
+	engine := &Engine{
+		Model: &collisionModel{}, Name: "gemini-3-flash-preview",
+		Tools: Routed{Inner: inner, Up: up}, Prompts: okPrompt{}, Log: zerolog.Nop(),
+	}
+	var offered bool
+	err := engine.Run(context.Background(), []Message{{Role: "user", Text: "list issues"}}, func(ev Event) error {
+		if ev.Type == "tool" && ev.Tool == "get_issues" {
+			offered = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !offered || inner.name != "get_issues" || len(src.calls) != 0 {
+		t.Fatalf("offered=%v inner=%s upstream=%v", offered, inner.name, src.calls)
+	}
+}
+
+type issueTools struct{ name string }
+
+func (m *issueTools) Call(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+	m.name = name
+	if name != "get_issues" {
+		return nil, errors.New("unexpected tool")
+	}
+	return map[string]any{"issues": []any{}}, nil
+}
+
+type collisionModel struct{ calls int }
+
+func (m *collisionModel) Generate(_ context.Context, req gemini.GenerateRequest) (gemini.GenerateResult, error) {
+	m.calls++
+	for _, tool := range req.Tools {
+		if tool.Name == "get_issues" && !strings.Contains(tool.Description, "List issues") {
+			return gemini.GenerateResult{}, errors.New("upstream replaced get_issues")
+		}
+	}
+	if m.calls == 1 {
+		return gemini.GenerateResult{Calls: []gemini.FunctionCall{{ID: "c", Name: "get_issues"}}}, nil
+	}
+	return gemini.GenerateResult{Text: "iss-1"}, nil
+}
+
+type routeFake struct {
+	tools map[string][]client.ToolInfo
+	calls []string
+}
+
+func (f *routeFake) Servers() []string { return []string{"get"} }
+
+func (f *routeFake) ListTools(_ context.Context, server string) ([]client.ToolInfo, error) {
+	return append([]client.ToolInfo(nil), f.tools[server]...), nil
+}
+
+func (f *routeFake) CallTool(_ context.Context, server, tool string, _ map[string]any) (*mcp.CallToolResult, error) {
+	f.calls = append(f.calls, server+"/"+tool)
+	return nil, errors.New("upstream should not run")
+}
+
 func TestCancelDoesNotEmitDone(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -304,5 +376,30 @@ func TestCancelDoesNotEmitDone(t *testing.T) {
 	})
 	if got.Type != "error" || got.Text != "chat cancelled" {
 		t.Fatalf("event = %+v", got)
+	}
+}
+
+func TestChatCapStopsBeforeGenerate(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	tr := usage.New(usage.Config{Defaults: usage.Limit{RPM: 1}, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	lease, err := tr.Begin("gemini-3-flash-preview", usage.ComponentChat, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Finish(lease, usage.Actual{})
+	model := &scriptModel{}
+	engine := &Engine{Model: model, Name: "gemini-3-flash-preview", Tools: &memTools{}, Prompts: okPrompt{}, Usage: tr, Log: zerolog.Nop()}
+	var got Event
+	if err := engine.Run(context.Background(), []Message{{Role: "user", Text: "hello"}}, func(ev Event) error {
+		got = ev
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != 0 || got.Type != "error" || !strings.Contains(got.Text, "model cap reached") {
+		t.Fatalf("calls=%d event=%+v", model.calls, got)
+	}
+	if tr.Snapshot().Models[0].Requests != 1 {
+		t.Fatalf("requests = %d", tr.Snapshot().Models[0].Requests)
 	}
 }

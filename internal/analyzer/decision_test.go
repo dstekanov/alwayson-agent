@@ -13,6 +13,7 @@ import (
 
 	"github.com/dstekanov/alwayson-learn/internal/gemini"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
+	"github.com/dstekanov/alwayson-learn/internal/usage"
 	"github.com/dstekanov/alwayson-learn/internal/xray"
 )
 
@@ -211,7 +212,7 @@ func TestSlowRecallDoesNotBlockIngestOrHideTheIssue(t *testing.T) {
 	waitDecision(t, a, "iss-2", func(iss issue.Issue) bool { return iss.Decision.State == issue.DecisionApplied })
 }
 
-func TestStaleGenerationDropsTheModelResult(t *testing.T) {
+func TestAppendDuringTheCallKeepsTheVerdict(t *testing.T) {
 	caller := catalogCaller()
 	decider := &scriptDecider{
 		result:  scored(issue.Critical, 0.9, 0.9),
@@ -223,24 +224,163 @@ func TestStaleGenerationDropsTheModelResult(t *testing.T) {
 	defer a.Wait()
 	defer cancel()
 	a.Start(ctx)
-	a.ingest(context.Background(), warn("uid-s", "web-0", "LearnHigh", "note", "1", 2))
+	a.ingest(context.Background(), warn("uid-s", "web-0", "LearnHigh", "opening", "1", 2))
 	select {
 	case <-decider.entered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("decider did not start")
 	}
-	a.ingest(context.Background(), warn("uid-s", "web-0", "LearnHigh", "note", "2", 4))
+	a.ingest(context.Background(), warn("uid-s", "web-0", "LearnHigh", "same-second burst", "2", 4))
+	close(decider.release)
+	got := waitDecision(t, a, "iss-1", func(iss issue.Issue) bool { return iss.Decision.State == issue.DecisionApplied })
+	if decider.Calls() != 1 || got.Generation != 2 || got.Decision.Generation != 1 || got.Severity != issue.Critical || got.StartingSeverity != issue.Warning || len(got.Events) != 2 {
+		t.Fatalf("calls=%d issue=%+v", decider.Calls(), got)
+	}
+	if got.Events[1].Count != 4 || got.Events[1].Note != "same-second burst" {
+		t.Fatalf("events=%+v", got.Events)
+	}
+	raw, _ := json.Marshal(decider.Inputs()[0])
+	if strings.Contains(string(raw), "same-second burst") || strings.Contains(buf.String(), `"fallback":"stale"`) {
+		t.Fatalf("input or log = %s %s", raw, buf.String())
+	}
+	assertPayloadClosed(t, raw)
+}
+
+func TestAppendBeforeDequeueIsScoredOnce(t *testing.T) {
+	caller := catalogCaller()
+	decider := &scriptDecider{
+		result:  scored(issue.Warning, 0.4, 0.4),
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	opts := decisionOpts(caller, decider, true)
+	opts.DecisionQueue = 4
+	a, _ := startDecisionAnalyzer(t, opts)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer a.Wait()
+	defer cancel()
+	a.Start(ctx)
+	a.ingest(context.Background(), warn("uid-hold", "web-0", "LearnHold", "hold", "1", 1))
+	select {
+	case <-decider.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("decider did not start")
+	}
+	a.ingest(context.Background(), warn("uid-q", "web-0", "LearnBurst", "first", "1", 1))
+	a.ingest(context.Background(), warn("uid-q", "web-0", "LearnBurst", "queued append", "2", 3))
+	close(decider.release)
+	got := waitDecision(t, a, "iss-2", func(iss issue.Issue) bool { return iss.Decision.State == issue.DecisionApplied })
+	if decider.Calls() != 2 || got.Generation != 2 || got.Decision.Generation != 2 || len(got.Events) != 2 || got.Severity != issue.Warning {
+		t.Fatalf("calls=%d issue=%+v", decider.Calls(), got)
+	}
+	var scored DecisionInput
+	for _, in := range decider.Inputs() {
+		if in.Context.Reason == "LearnBurst" {
+			scored = in
+		}
+	}
+	if len(scored.Events) != 2 || scored.Events[1].Note != "queued append" || scored.Generation != 2 {
+		t.Fatalf("scored=%+v", scored)
+	}
+}
+
+func TestAppendDuringHistoryIsInTheSnapshot(t *testing.T) {
+	caller := catalogCaller()
+	store := issue.NewStore()
+	gate := &blockingRecall{inner: storeRecaller{store: store}, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	decider := &scriptDecider{result: scored(issue.Critical, 0.8, 0.8)}
+	opts := decisionOpts(caller, decider, true)
+	opts.Store = store
+	opts.Recaller = gate
+	a, _ := startDecisionAnalyzer(t, opts)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer a.Wait()
+	defer cancel()
+	a.Start(ctx)
+	a.ingest(context.Background(), warn("uid-h", "web-0", "LearnHigh", "opening", "1", 1))
+	select {
+	case <-gate.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("recall did not start")
+	}
+	a.ingest(context.Background(), warn("uid-h", "web-0", "LearnHigh", "during recall", "2", 2))
+	a.ingest(context.Background(), warn("uid-sib", "web-0", "LearnOther", "sibling", "1", 1))
+	close(gate.release)
+	got := waitDecision(t, a, "iss-1", func(iss issue.Issue) bool { return iss.Decision.State == issue.DecisionApplied })
+	sib := waitDecision(t, a, "iss-2", func(iss issue.Issue) bool { return iss.Decision.State == issue.DecisionApplied })
+	if decider.Calls() != 2 || got.Generation != 2 || got.Severity != issue.Critical || len(got.Events) != 2 || sib.Decision.State != issue.DecisionApplied {
+		t.Fatalf("calls=%d issue=%+v sibling=%+v", decider.Calls(), got, sib)
+	}
+	var in DecisionInput
+	for _, candidate := range decider.Inputs() {
+		if candidate.Context.Reason == "LearnHigh" {
+			in = candidate
+		}
+	}
+	if len(in.Events) != 2 || in.Events[1].Note != "during recall" || in.Generation != 2 {
+		t.Fatalf("input=%+v", in)
+	}
+	if len(in.History) != 1 || in.History[0].Reason != "LearnOther" {
+		t.Fatalf("history=%+v", in.History)
+	}
+}
+
+func TestCloseDuringTheCallDropsTheVerdict(t *testing.T) {
+	caller := catalogCaller()
+	decider := &scriptDecider{
+		result:  scored(issue.Critical, 0.9, 0.9),
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	a, buf := startDecisionAnalyzer(t, decisionOpts(caller, decider, true))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer a.Wait()
+	defer cancel()
+	a.Start(ctx)
+	a.ingest(context.Background(), warn("uid-c", "web-0", "LearnHigh", "note", "1", 1))
+	select {
+	case <-decider.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("decider did not start")
+	}
+	if _, ok := a.Store().Close("iss-1", time.Now()); !ok {
+		t.Fatal("close failed")
+	}
 	close(decider.release)
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !strings.Contains(buf.String(), `"fallback":"stale"`) {
+	for time.Now().Before(deadline) && !strings.Contains(buf.String(), `"fallback":"inactive"`) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	got := onlyIssue(t, a)
-	if got.Generation < 2 || got.Severity != issue.Warning || got.StartingSeverity != issue.Warning || got.Decision.State == issue.DecisionApplied {
-		t.Fatalf("stale result changed the issue: %+v", got)
+	if got.Status != issue.StatusClosed || got.Decision.State != "" || got.Severity != issue.Warning || decider.Calls() != 1 {
+		t.Fatalf("calls=%d issue=%+v", decider.Calls(), got)
 	}
-	if !strings.Contains(buf.String(), `"fallback":"stale"`) {
-		t.Fatalf("log = %s", buf.String())
+}
+
+func TestDecisionCapDoesNotCallTheModel(t *testing.T) {
+	caller := catalogCaller()
+	now := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	tr := usage.New(usage.Config{Defaults: usage.Limit{RPM: 1}, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	lease, err := tr.Begin("gemini-decision-1", usage.ComponentDecision, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Finish(lease, usage.Actual{})
+	decider := &scriptDecider{result: scored(issue.Critical, 0.5, 0.5)}
+	opts := decisionOpts(caller, decider, true)
+	opts.Usage = tr
+	a, _ := startDecisionAnalyzer(t, opts)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer a.Wait()
+	defer cancel()
+	a.Start(ctx)
+	a.ingest(context.Background(), warn("uid-cap", "web-0", "LearnHigh", "note", "1", 1))
+	got := waitDecision(t, a, "iss-1", func(iss issue.Issue) bool { return iss.Decision.State == issue.DecisionFallback })
+	if decider.Calls() != 0 || got.Severity != issue.Warning || !strings.Contains(got.Decision.Fallback, "model cap reached") {
+		t.Fatalf("calls=%d issue=%+v", decider.Calls(), got)
+	}
+	if tr.Snapshot().Models[0].Requests != 1 {
+		t.Fatalf("blocked decision counted a request: %+v", tr.Snapshot().Models[0])
 	}
 }
 
@@ -362,6 +502,25 @@ func (d *scriptDecider) Inputs() []DecisionInput {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]DecisionInput(nil), d.inputs...)
+}
+
+type blockingRecall struct {
+	inner   Recaller
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingRecall) Recall(ctx context.Context, iss issue.Issue) ([]HistoryInput, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-b.release:
+		return b.inner.Recall(ctx, iss)
+	}
 }
 
 type gateRecaller struct {

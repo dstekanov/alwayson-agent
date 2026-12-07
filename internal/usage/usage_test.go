@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -138,8 +140,8 @@ func TestVersionedSnapshotsDoNotSum(t *testing.T) {
 	if err := tr.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(mem.notes) != 2 {
-		t.Fatalf("notes = %d", len(mem.notes))
+	if len(mem.notes) != 1 || mem.notes[0].Attrs["usage_version"] != "2" {
+		t.Fatalf("notes = %+v", mem.notes)
 	}
 	next := New(Config{Namespace: "alwayson-learn", Workspace: "lab", Memory: mem, Now: func() time.Time { return now }, Log: zerolog.Nop()})
 	if err := next.Load(context.Background()); err != nil {
@@ -216,6 +218,193 @@ func TestOutageKeepsDirtyAndUncertainDoesNotRepeat(t *testing.T) {
 	}
 }
 
+func TestDefaultLimitAndOverrides(t *testing.T) {
+	defaults, perModel, err := ParseLimits(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := DefaultLimit()
+	if defaults != want || len(perModel) != 0 {
+		t.Fatalf("defaults=%+v models=%v", defaults, perModel)
+	}
+	defaults, perModel, err = ParseLimits([]string{
+		"default=rpm:0,rph:0,rpd:0,tpm:0,tph:0,tpd:0,vpd:0,cpd:0",
+		"gemini-3.8-flash=rpd:1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaults != (Limit{}) {
+		t.Fatalf("learning profile = %+v", defaults)
+	}
+	got := perModel["gemini-3.8-flash"]
+	if got.RPD != 1 || got.RPM != 0 || got.TPD != 0 {
+		t.Fatalf("overlay = %+v", got)
+	}
+	defaults, perModel, err = ParseLimits([]string{"gemini-decision-1=rpm:3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = perModel["gemini-decision-1"]
+	if defaults.RPM != 20 || defaults.RPH != 200 || defaults.TPD != 2_000_000 || defaults.VoiceMin != 30 || defaults.CostPerDay != 0 || got.RPM != 3 || got.RPH != 200 || got.TPD != 2_000_000 {
+		t.Fatalf("defaults=%+v model=%+v", defaults, got)
+	}
+}
+
+func TestHourlyWindowResetsAndTokenCapIsSettled(t *testing.T) {
+	now := time.Date(2026, 12, 6, 4, 10, 0, 0, time.UTC)
+	tr := New(Config{Defaults: Limit{RPH: 2, TPH: 5, TPD: 9, RPM: 0, RPD: 0, TPM: 0}, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	finish := func(in, out int64) {
+		t.Helper()
+		lease, err := tr.Begin("gemini-3.8-flash", ComponentChat, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: new(int64)})
+	}
+	finish(1, 1)
+	finish(1, 1)
+	if _, err := tr.Begin("gemini-3.8-flash", ComponentChat, 1); err == nil {
+		t.Fatal("third request was inside the hour cap")
+	}
+	now = now.Add(time.Hour)
+	finish(3, 3)
+	if _, err := tr.Begin("gemini-3.8-flash", ComponentChat, 1); err == nil {
+		t.Fatal("settled tokens did not hit tph")
+	}
+	snap := tr.Snapshot()
+	if snap.Models[0].Caps["tph"].Limit != 5 || snap.Models[0].Requests != 3 {
+		t.Fatalf("snapshot = %+v", snap.Models[0])
+	}
+}
+
+func TestBlockedBeginCountsNoRequest(t *testing.T) {
+	now := time.Date(2026, 12, 6, 5, 0, 0, 0, time.UTC)
+	tr := New(Config{Defaults: Limit{RPD: 1}, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	lease, err := tr.Begin("gemini-3.8-flash", ComponentReflection, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Release(lease)
+	lease, err = tr.Begin("gemini-3.8-flash", ComponentReflection, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Finish(lease, Actual{})
+	if _, err := tr.Begin("gemini-3.8-flash", ComponentReflection, 1); err == nil {
+		t.Fatal("second request passed rpd")
+	}
+	if tr.Snapshot().Models[0].Requests != 1 {
+		t.Fatalf("requests = %d", tr.Snapshot().Models[0].Requests)
+	}
+}
+
+func TestUnchangedFlushWritesNothing(t *testing.T) {
+	mem := &fakeMem{}
+	tr := New(Config{Namespace: "ns", Workspace: "ws", Memory: mem, Log: zerolog.Nop()})
+	if err := tr.Flush(context.Background()); err != nil || mem.writes != 0 {
+		t.Fatalf("err=%v writes=%d", err, mem.writes)
+	}
+}
+
+func TestForgetFailureLeavesTheDuplicate(t *testing.T) {
+	mem := &fakeMem{}
+	now := time.Date(2026, 12, 6, 6, 0, 0, 0, time.UTC)
+	tr := New(Config{Namespace: "ns", Workspace: "ws", Writer: "p1", Memory: mem, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	lease, _ := tr.Begin("gemini-3.8-flash", ComponentChat, 1)
+	in, out, think := int64(1), int64(1), int64(0)
+	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think})
+	if err := tr.Flush(context.Background()); err != nil || len(mem.notes) != 1 {
+		t.Fatalf("first err=%v notes=%d", err, len(mem.notes))
+	}
+	mem.forgetErr = errors.New("forget refused")
+	lease, _ = tr.Begin("gemini-3.8-flash", ComponentChat, 1)
+	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think})
+	if err := tr.Flush(context.Background()); err == nil || len(mem.notes) != 2 {
+		t.Fatalf("err=%v notes=%d", err, len(mem.notes))
+	}
+	snap := tr.Snapshot()
+	if snap.Models[0].Persist != "cleanup-pending" || snap.Models[0].Requests != 2 || snap.FlushError == "" {
+		t.Fatalf("snapshot persist=%s err=%s requests=%d", snap.Models[0].Persist, snap.FlushError, snap.Models[0].Requests)
+	}
+}
+
+func TestIncompleteLookupDeletesNothing(t *testing.T) {
+	mem := &fakeMem{}
+	now := time.Date(2026, 12, 6, 7, 0, 0, 0, time.UTC)
+	tr := New(Config{Namespace: "ns", Workspace: "ws", Writer: "p1", Memory: mem, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	lease, _ := tr.Begin("gemini-3.8-flash", ComponentChat, 1)
+	in, out, think := int64(1), int64(0), int64(0)
+	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think})
+	mem.incomplete = true
+	err := tr.Flush(context.Background())
+	if err == nil || mem.writes != 0 || mem.forgets != 0 {
+		t.Fatalf("err=%v writes=%d forgets=%d", err, mem.writes, mem.forgets)
+	}
+	if !strings.Contains(err.Error(), "truncated") {
+		t.Fatal(err)
+	}
+}
+
+func TestUnrelatedNotesAndCountsStay(t *testing.T) {
+	mem := &fakeMem{notes: []Note{{
+		QN: "session//memory/other", Text: "leave me", Attrs: map[string]string{"type": "issue", "usage_key": "other"},
+	}}}
+	now := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	tr := New(Config{Namespace: "ns", Workspace: "ws", Writer: "p1", Memory: mem, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	lease, _ := tr.Begin("gemini-decision-1", ComponentDecision, 1)
+	in, out, think := int64(4), int64(1), int64(0)
+	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think})
+	if err := tr.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lease, _ = tr.Begin("gemini-decision-1", ComponentDecision, 1)
+	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think})
+	if err := tr.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(mem.notes) != 2 {
+		t.Fatalf("notes = %+v", mem.notes)
+	}
+	kept := false
+	for _, note := range mem.notes {
+		if note.QN == "session//memory/other" && note.Text == "leave me" {
+			kept = true
+		}
+	}
+	if !kept || tr.Snapshot().Models[0].Requests != 2 || tr.Snapshot().Models[0].Input != 8 {
+		t.Fatalf("kept=%v snap=%+v", kept, tr.Snapshot().Models[0])
+	}
+}
+
+func TestConcurrentFlushKeepsOneNote(t *testing.T) {
+	mem := &fakeMem{}
+	now := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	tr := New(Config{Namespace: "ns", Workspace: "ws", Writer: "p1", Memory: mem, Now: func() time.Time { return now }, Log: zerolog.Nop()})
+	lease, _ := tr.Begin("gemini-3.8-flash", ComponentChat, 1)
+	in, out, think := int64(2), int64(2), int64(0)
+	tr.Finish(lease, Actual{Input: &in, Output: &out, Thinking: &think})
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errCh <- tr.Flush(context.Background())
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(mem.notes) != 1 || mem.notes[0].Attrs["usage_version"] != "1" {
+		t.Fatalf("notes = %+v", mem.notes)
+	}
+}
+
 func TestDayReset(t *testing.T) {
 	now := time.Date(2026, 12, 6, 23, 0, 0, 0, time.UTC)
 	tr := New(Config{Defaults: Limit{RPD: 1}, Now: func() time.Time { return now }, Log: zerolog.Nop()})
@@ -234,34 +423,82 @@ func TestDayReset(t *testing.T) {
 }
 
 type fakeMem struct {
-	mu        sync.Mutex
-	notes     []Note
-	fail      error
-	uncertain bool
-	writes    int
+	mu          sync.Mutex
+	notes       []Note
+	fail        error
+	forgetErr   error
+	uncertain   bool
+	incomplete  bool
+	writes      int
+	forgets     int
+	forgottenQN []string
 }
 
-func (f *fakeMem) SearchUsage(context.Context, int) ([]Note, bool, error) {
+func (f *fakeMem) SearchUsage(_ context.Context, attr string, limit int) (Page, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := append([]Note(nil), f.notes...)
-	return out, true, nil
+	var notes []Note
+	for _, n := range f.notes {
+		if attrMatch(n, attr) {
+			notes = append(notes, n)
+		}
+	}
+	selected := len(notes)
+	if limit > 0 && len(notes) > limit {
+		notes = notes[:limit]
+	}
+	if f.incomplete {
+		if len(notes) > 1 {
+			notes = notes[:1]
+		}
+		return Page{Notes: notes, Selected: selected + 5, Returned: len(notes), SelectedKnown: true}, nil
+	}
+	return Page{Notes: notes, Selected: selected, Returned: len(notes), SelectedKnown: true}, nil
 }
 
-func (f *fakeMem) RememberUsage(_ context.Context, text, _ string, attrs string) error {
+func (f *fakeMem) RememberUsage(_ context.Context, text, _ string, attrs string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes++
 	if f.fail != nil {
-		return f.fail
+		return "", f.fail
 	}
-	note := Note{Text: text, Attrs: parseAttrs(attrs)}
-	if f.uncertain {
-		f.notes = append(f.notes, note)
-		return context.DeadlineExceeded
-	}
+	qn := "session//memory/usage-" + strconv.Itoa(f.writes)
+	note := Note{QN: qn, Text: text, Attrs: parseAttrs(attrs)}
 	f.notes = append(f.notes, note)
-	return nil
+	if f.uncertain {
+		return qn, context.DeadlineExceeded
+	}
+	return qn, nil
+}
+
+func (f *fakeMem) ForgetUsage(_ context.Context, qn, usageKey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgets++
+	f.forgottenQN = append(f.forgottenQN, qn)
+	if f.forgetErr != nil {
+		return f.forgetErr
+	}
+	for i, n := range f.notes {
+		if n.QN != qn {
+			continue
+		}
+		if n.Attrs["type"] != "usage" || n.Attrs["usage_key"] != usageKey {
+			return errors.New("refusing to forget a note that is not this usage key")
+		}
+		f.notes = append(f.notes[:i], f.notes[i+1:]...)
+		return nil
+	}
+	return errors.New("usage note is missing")
+}
+
+func attrMatch(note Note, attr string) bool {
+	k, v, ok := strings.Cut(attr, "=")
+	if !ok {
+		return false
+	}
+	return note.Attrs[k] == v
 }
 
 func parseAttrs(raw string) map[string]string {

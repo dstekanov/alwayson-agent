@@ -36,6 +36,7 @@ const (
 	fallbackTimeout        = "timeout"
 	fallbackCancelled      = "cancelled"
 	fallbackStale          = "stale"
+	fallbackInactive       = "inactive"
 	fallbackPayload        = "payload limit"
 	fallbackInvalidChoice  = "invalid choice"
 	fallbackInvalidProb    = "invalid probability"
@@ -213,6 +214,7 @@ func (a *Analyzer) dropQueued() {
 			start := issue.Warning
 			if iss, ok := a.store.Get(job.id); ok {
 				start = iss.StartingSeverity
+				job.generation = iss.Generation
 			}
 			a.settle(job, start, fallbackUpdate(fallbackCancelled), 0)
 		default:
@@ -247,14 +249,18 @@ func (a *Analyzer) decideOne(ctx context.Context, job decisionJob) {
 	if !ok {
 		return
 	}
-	if iss.Generation != job.generation || iss.Decision.State != "" {
-		if iss.Generation != job.generation {
-			a.logDecision(job, iss.StartingSeverity, fallbackUpdate(fallbackStale), time.Since(started), false)
+	if iss.Status != issue.StatusOpen || iss.Decision.State != "" {
+		if iss.Status != issue.StatusOpen {
+			a.logDecision(job, iss.StartingSeverity, fallbackUpdate(fallbackInactive), time.Since(started), false)
 		}
 		return
 	}
 	history := a.loadHistory(ctx, iss)
 	if ctx.Err() != nil {
+		if cur, found := a.store.Get(job.id); found {
+			iss = cur
+			job.generation = cur.Generation
+		}
 		a.settle(job, iss.StartingSeverity, fallbackUpdate(fallbackCancelled), time.Since(started))
 		return
 	}
@@ -262,10 +268,15 @@ func (a *Analyzer) decideOne(ctx context.Context, job decisionJob) {
 	if !ok {
 		return
 	}
-	if iss.Generation != job.generation {
-		a.logDecision(job, iss.StartingSeverity, fallbackUpdate(fallbackStale), time.Since(started), false)
+	if iss.Status != issue.StatusOpen {
+		a.logDecision(job, iss.StartingSeverity, fallbackUpdate(fallbackInactive), time.Since(started), false)
 		return
 	}
+	if iss.Decision.State != "" {
+		return
+	}
+	// The enqueue generation is not a gate. This is the snapshot the model sees.
+	job.generation = iss.Generation
 	input, err := buildInput(iss, history)
 	if err != nil {
 		a.settle(job, iss.StartingSeverity, fallbackUpdate(fallbackPayload), time.Since(started))
@@ -366,6 +377,8 @@ func (a *Analyzer) settle(job decisionJob, start issue.Severity, upd issue.Decis
 		a.logDecision(job, start, upd, latency, clamped)
 	case issue.ApplyStale:
 		a.logDecision(job, start, fallbackUpdate(fallbackStale), latency, false)
+	case issue.ApplyInactive:
+		a.logDecision(job, start, fallbackUpdate(fallbackInactive), latency, false)
 	}
 }
 

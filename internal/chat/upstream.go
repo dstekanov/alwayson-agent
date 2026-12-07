@@ -16,7 +16,7 @@ type Routed struct {
 
 // Call dispatches one read-only tool.
 func (r Routed) Call(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
-	if r.Up != nil {
+	if !reservedChatTool(name) && r.Up != nil {
 		for _, decl := range r.Up.Decls() {
 			if decl.Name == name {
 				return r.Up.Call(ctx, name, args)
@@ -40,4 +40,13 @@ func (r Routed) Decls() []gemini.Tool {
 		out = append(out, gemini.Tool{Name: decl.Name, Description: decl.Description, Schema: decl.Schema})
 	}
 	return out
+}
+
+func reservedChatTool(name string) bool {
+	switch name {
+	case "get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage":
+		return true
+	default:
+		return false
+	}
 }

@@ -6,22 +6,37 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Memory is the add-only x-ray surface. Remember does not forget or replace.
+// Memory is the usage-note store. ForgetUsage deletes one verified older
+// usage note. It is not a general delete and it is not offered to a model.
 type Memory interface {
-	SearchUsage(ctx context.Context, limit int) (notes []Note, complete bool, err error)
-	RememberUsage(ctx context.Context, text, title, attrs string) error
+	SearchUsage(ctx context.Context, attr string, limit int) (Page, error)
+	RememberUsage(ctx context.Context, text, title, attrs string) (qn string, err error)
+	ForgetUsage(ctx context.Context, qn, usageKey string) error
 }
 
 // Note is one stored snapshot. Text is the canonical JSON body.
 type Note struct {
+	QN    string
 	Text  string
 	Attrs map[string]string
+}
+
+// Page is one attribute selection. Selected is the server's set size when
+// it reports one. A page is complete only when that size equals the notes
+// returned. A full page is not a complete set.
+type Page struct {
+	Notes         []Note
+	Selected      int
+	Returned      int
+	SelectedKnown bool
 }
 
 type pendingWrite struct {
@@ -84,21 +99,23 @@ func (t *Tracker) Load(ctx context.Context) error {
 	if t == nil || t.cfg.Memory == nil {
 		return nil
 	}
-	notes, complete, err := t.cfg.Memory.SearchUsage(ctx, searchLimit)
+	page, err := t.cfg.Memory.SearchUsage(ctx, "type=usage", selectionLimit)
 	if err != nil {
 		t.mu.Lock()
-		t.loadErr = "usage load failed"
+		t.loadErr = "usage load failed: " + oneLine(err.Error())
 		t.source = "memory"
 		t.mu.Unlock()
 		t.cfg.Log.Warn().Str("component", "usage").Str("err", err.Error()).Msg("usage load failed; counting in memory")
 		return err
 	}
-	if !complete {
+	notes, err := acceptUsagePage(page, "type=usage")
+	if err != nil {
 		t.mu.Lock()
-		t.loadErr = "usage search page is full"
+		t.loadErr = err.Error()
 		t.source = "memory"
 		t.mu.Unlock()
-		return errors.New("usage search page is full")
+		t.cfg.Log.Warn().Str("component", "usage").Str("err", err.Error()).Msg("usage load incomplete; counting in memory")
+		return err
 	}
 	chosen, ambiguous := selectSnapshots(notes, t.cfg.Namespace, t.cfg.Workspace)
 	t.mu.Lock()
@@ -141,8 +158,10 @@ func (t *Tracker) install(body snapBody) {
 	delete(t.dirty, k)
 }
 
-// Flush writes one new version for each dirty day. It does not forget the previous note.
+// Flush writes one new version for each dirty day. After that note is read
+// back, older notes of the same key and writer are forgotten one by one.
 // A timeout is reconciled by hash on the next flush and is not written again blindly.
+// An incomplete or ambiguous lookup does not delete anything.
 func (t *Tracker) Flush(ctx context.Context) error {
 	if t == nil || t.cfg.Memory == nil {
 		return nil
@@ -198,6 +217,9 @@ func (t *Tracker) dirtyKeys() []string {
 	for k := range t.pending {
 		seen[k] = true
 	}
+	for k := range t.cleanup {
+		seen[k] = true
+	}
 	for k := range seen {
 		keys = append(keys, k)
 	}
@@ -205,7 +227,16 @@ func (t *Tracker) dirtyKeys() []string {
 	return keys
 }
 
+func (t *Tracker) lockKey(key string) func() {
+	v, _ := t.keyLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 func (t *Tracker) flushKey(ctx context.Context, key string) error {
+	unlock := t.lockKey(key)
+	defer unlock()
 	t.mu.Lock()
 	if t.blocked[key] {
 		t.mu.Unlock()
@@ -214,11 +245,14 @@ func (t *Tracker) flushKey(ctx context.Context, key string) error {
 	pending, hasPending := t.pending[key]
 	t.mu.Unlock()
 	if hasPending && pending.Hash != "" {
-		found, err := t.reconcile(ctx, pending)
+		found, err := t.reconcile(ctx, key, pending)
 		if err != nil {
 			return err
 		}
 		if found {
+			if err := t.forgetOlder(ctx, key); err != nil {
+				return err
+			}
 			t.mu.Lock()
 			still := t.dirty[key]
 			t.mu.Unlock()
@@ -226,6 +260,25 @@ func (t *Tracker) flushKey(ctx context.Context, key string) error {
 				return nil
 			}
 		}
+	}
+	t.mu.Lock()
+	blocked := t.blocked[key]
+	dirty := t.dirty[key]
+	t.mu.Unlock()
+	if blocked {
+		return nil
+	}
+	if !dirty {
+		t.mu.Lock()
+		pendingCleanup := t.cleanup[key]
+		t.mu.Unlock()
+		if pendingCleanup {
+			return t.forgetOlder(ctx, key)
+		}
+		return nil
+	}
+	if err := t.prepareWrite(ctx, key); err != nil {
+		return err
 	}
 	t.mu.Lock()
 	if t.blocked[key] || !t.dirty[key] {
@@ -252,20 +305,28 @@ func (t *Tracker) flushKey(ctx context.Context, key string) error {
 		return err
 	}
 	title := body.Model + " " + body.Day
-	err = t.cfg.Memory.RememberUsage(ctx, string(raw), title, attrs)
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	qn, err := t.cfg.Memory.RememberUsage(ctx, string(raw), title, attrs)
 	if err != nil {
+		t.mu.Lock()
 		if uncertainErr(err) {
 			t.flushErr = "usage flush outcome unknown"
+			t.mu.Unlock()
 			t.cfg.Log.Warn().Str("component", "usage").Str("model", body.Model).Str("day", body.Day).Msg("usage flush outcome unknown; will reconcile")
 			return err
 		}
 		delete(t.pending, key)
 		t.flushErr = "usage flush failed"
+		t.mu.Unlock()
 		t.cfg.Log.Warn().Str("component", "usage").Str("model", body.Model).Str("day", body.Day).Msg("usage flush failed; will retry")
 		return err
 	}
+	if err := t.confirmRemembered(ctx, key, body, string(raw), hash, qn); err != nil {
+		t.mu.Lock()
+		t.flushErr = "usage flush outcome unknown"
+		t.mu.Unlock()
+		return err
+	}
+	t.mu.Lock()
 	delete(t.pending, key)
 	if body.Version > t.committed[key] {
 		t.committed[key] = body.Version
@@ -278,15 +339,13 @@ func (t *Tracker) flushKey(ctx context.Context, key string) error {
 	if t.source != "ambiguous" {
 		t.source = "xray"
 	}
-	return nil
+	t.mu.Unlock()
+	return t.forgetOlder(ctx, key)
 }
 
-func (t *Tracker) reconcile(ctx context.Context, want pendingWrite) (bool, error) {
-	notes, complete, err := t.cfg.Memory.SearchUsage(ctx, searchLimit)
-	if err != nil || !complete {
-		if err == nil {
-			err = errors.New("usage search page is full")
-		}
+func (t *Tracker) reconcile(ctx context.Context, key string, want pendingWrite) (bool, error) {
+	notes, err := t.readKey(ctx, key)
+	if err != nil {
 		t.mu.Lock()
 		t.flushErr = "usage reconcile failed"
 		t.mu.Unlock()
@@ -296,13 +355,19 @@ func (t *Tracker) reconcile(ctx context.Context, want pendingWrite) (bool, error
 	defer t.mu.Unlock()
 	for _, note := range notes {
 		body, hash, ok := validateNote(note)
-		if !ok || hash != want.Hash || body.Version != want.Version {
+		if !ok || hash != want.Hash || body.Version != want.Version || strings.TrimSpace(note.Text) == "" {
 			continue
 		}
 		if body.Namespace != t.cfg.Namespace || body.Workspace != t.cfg.Workspace {
 			continue
 		}
-		key := t.dayKey(body.Model, body.Day)
+		if note.QN == "" {
+			continue
+		}
+		got := t.dayKey(body.Model, body.Day)
+		if got != key {
+			continue
+		}
 		if body.Version > t.committed[key] {
 			t.committed[key] = body.Version
 		}
@@ -314,13 +379,29 @@ func (t *Tracker) reconcile(ctx context.Context, want pendingWrite) (bool, error
 		t.cfg.Log.Info().Str("component", "usage").Str("model", body.Model).Int("version", body.Version).Msg("usage flush reconciled")
 		return true, nil
 	}
-	// The write did not land. A later encode may use the same next version.
-	for key, pending := range t.pending {
-		if pending == want {
-			delete(t.pending, key)
-		}
-	}
+	delete(t.pending, key)
 	return false, nil
+}
+
+func (t *Tracker) confirmRemembered(ctx context.Context, key string, body snapBody, raw, hash, qn string) error {
+	notes, err := t.readKey(ctx, key)
+	if err != nil {
+		return err
+	}
+	for _, note := range notes {
+		parsed, got, ok := validateNote(note)
+		if !ok || got != hash || parsed.Version != body.Version || note.QN != qn {
+			continue
+		}
+		if strings.TrimSpace(note.Text) != raw {
+			continue
+		}
+		if parsed.Namespace != body.Namespace || parsed.Workspace != body.Workspace || parsed.Model != body.Model || parsed.Day != body.Day {
+			continue
+		}
+		return nil
+	}
+	return errors.New("usage note was not readable after remember")
 }
 
 func (t *Tracker) encode(key string) (snapBody, []byte, string, uint64, error) {
@@ -350,7 +431,166 @@ func (t *Tracker) encode(key string) (snapBody, []byte, string, uint64, error) {
 	return body, raw, hex.EncodeToString(sum[:]), t.gen, nil
 }
 
-const searchLimit = 50
+// selectionLimit is the v2.12.0 cap for a search_graph reply that names an
+// attribute set (maxSelectionLimit). A larger request is clamped by the server.
+// selected greater than the returned count means the set was cut. That page
+// is not complete, and nothing is deleted to make it smaller.
+const selectionLimit = 100
+
+func (t *Tracker) readKey(ctx context.Context, key string) ([]Note, error) {
+	model, day, ok := strings.Cut(key, "\x00")
+	if !ok {
+		return nil, errors.New("usage key is invalid")
+	}
+	attr := "usage_key=" + logicalUsageKey(t.cfg.Namespace, t.cfg.Workspace, model, day)
+	page, err := t.cfg.Memory.SearchUsage(ctx, attr, selectionLimit)
+	if err != nil {
+		return nil, err
+	}
+	return acceptUsagePage(page, attr)
+}
+
+func (t *Tracker) prepareWrite(ctx context.Context, key string) error {
+	notes, err := t.readKey(ctx, key)
+	if err != nil {
+		t.mu.Lock()
+		t.flushErr = err.Error()
+		t.mu.Unlock()
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.blocked[key] {
+		return nil
+	}
+	if err := t.ownershipLocked(key, notes); err != nil {
+		t.blocked[key] = true
+		t.source = "ambiguous"
+		t.flushErr = err.Error()
+		return err
+	}
+	return nil
+}
+
+func (t *Tracker) ownershipLocked(key string, notes []Note) error {
+	versions := map[int]string{}
+	maxVer := 0
+	for _, note := range notes {
+		body, hash, ok := validateNote(note)
+		if !ok || note.QN == "" || t.dayKey(body.Model, body.Day) != key {
+			return errors.New("usage key lookup is not verified")
+		}
+		if body.Writer != t.cfg.Writer {
+			return errors.New("usage key has another writer")
+		}
+		if prev, seen := versions[body.Version]; seen && prev != hash {
+			return errors.New("usage key has two notes at one version")
+		}
+		versions[body.Version] = hash
+		if body.Version > maxVer {
+			maxVer = body.Version
+		}
+	}
+	if maxVer > t.committed[key] {
+		return errors.New("usage key was not loaded")
+	}
+	return nil
+}
+
+func (t *Tracker) forgetOlder(ctx context.Context, key string) error {
+	notes, err := t.readKey(ctx, key)
+	if err != nil {
+		t.markCleanup(key, err.Error())
+		return err
+	}
+	t.mu.Lock()
+	current := t.committed[key]
+	writer := t.cfg.Writer
+	var older []Note
+	for _, note := range notes {
+		body, _, ok := validateNote(note)
+		if !ok || note.QN == "" || t.dayKey(body.Model, body.Day) != key {
+			t.cleanup[key] = true
+			t.flushErr = "usage cleanup pending"
+			t.mu.Unlock()
+			return errors.New("usage cleanup pending")
+		}
+		if body.Writer != writer {
+			t.blocked[key] = true
+			t.source = "ambiguous"
+			t.flushErr = "usage key has another writer"
+			t.mu.Unlock()
+			return errors.New("usage key has another writer")
+		}
+		if body.Version > current {
+			t.blocked[key] = true
+			t.source = "ambiguous"
+			t.flushErr = "usage key has a newer note"
+			t.mu.Unlock()
+			return errors.New("usage key has a newer note")
+		}
+		if body.Version < current {
+			older = append(older, note)
+		}
+	}
+	t.mu.Unlock()
+	var first error
+	for _, note := range older {
+		usageKey := note.Attrs["usage_key"]
+		if err := t.cfg.Memory.ForgetUsage(ctx, note.QN, usageKey); err != nil {
+			t.markCleanup(key, "usage cleanup pending")
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	if first != nil {
+		return first
+	}
+	t.mu.Lock()
+	delete(t.cleanup, key)
+	if t.flushErr == "usage cleanup pending" {
+		t.flushErr = ""
+	}
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *Tracker) markCleanup(key, msg string) {
+	t.mu.Lock()
+	t.cleanup[key] = true
+	t.flushErr = msg
+	t.mu.Unlock()
+}
+
+func acceptUsagePage(page Page, attr string) ([]Note, error) {
+	if !page.SelectedKnown {
+		return nil, errors.New("usage search did not report a selected count")
+	}
+	if page.Selected < 0 || page.Returned < 0 || page.Returned != len(page.Notes) {
+		return nil, errors.New("usage search page is inconsistent")
+	}
+	if page.Selected > page.Returned {
+		return nil, fmt.Errorf("usage search truncated: selected %d, returned %d", page.Selected, page.Returned)
+	}
+	if page.Selected != page.Returned {
+		return nil, fmt.Errorf("usage search selected %d, returned %d", page.Selected, page.Returned)
+	}
+	k, v, ok := strings.Cut(attr, "=")
+	if !ok || k == "" {
+		return nil, errors.New("usage search attribute is invalid")
+	}
+	for _, note := range page.Notes {
+		if note.Attrs[k] != v {
+			return nil, errors.New("usage search returned a note outside the attribute filter")
+		}
+	}
+	return page.Notes, nil
+}
+
+func logicalUsageKey(namespace, workspace, model, day string) string {
+	return "usage:" + namespace + ":" + workspace + ":" + model + ":" + day
+}
 
 func selectSnapshots(notes []Note, namespace, workspace string) (map[string]snapBody, map[string]bool) {
 	type hit struct {
@@ -452,6 +692,14 @@ func joinAttrs(pairs [][2]string) (string, error) {
 		parts = append(parts, pair[0]+"="+pair[1])
 	}
 	return strings.Join(parts, ","), nil
+}
+
+func oneLine(msg string) string {
+	msg = strings.Join(strings.Fields(msg), " ")
+	if len(msg) > 180 {
+		return msg[:180]
+	}
+	return msg
 }
 
 func uncertainErr(err error) bool {

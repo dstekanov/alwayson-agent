@@ -259,7 +259,7 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.ReflectionCriticalBypass, "reflection-critical-bypass", c.ReflectionCriticalBypass,
 		"A new or raised warning or critical issue bypasses the early gap once. Other issue changes wait. Default true.")
 	fs.Var(&c.modelLimitArgs, "model-limit",
-		"Repeatable local cap name=rpm:N,tpm:N,rpd:N,vpd:N,cpd:N. 0 is unlimited. default or * sets the baseline. The process default is unlimited.")
+		"Repeatable local cap name=rpm:N,rph:N,rpd:N,tpm:N,tph:N,tpd:N,vpd:N,cpd:N. 0 on a field is unlimited. default or * sets the baseline. With no flag the baseline is rpm:20,rph:200,rpd:500,tpm:200000,tph:1000000,tpd:2000000,vpd:30,cpd:0. All-unlimited learning profile: --model-limit=default=rpm:0,rph:0,rpd:0,tpm:0,tph:0,tpd:0,vpd:0,cpd:0.")
 	fs.DurationVar(&c.UsageFlush, "usage-flush", c.UsageFlush,
 		"How often dirty daily usage snapshots are written to x-ray. Default 1m. Shutdown flushes once more.")
 	fs.BoolVar(&c.UI, "ui", c.UI,
