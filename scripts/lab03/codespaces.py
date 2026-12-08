@@ -23,6 +23,8 @@ OCI = "ghcr.io/den-vasyliev/abox/releases-kagent-1.0"
 CLUSTER = "abox-lab03"
 CONTEXT = "kind-" + CLUSTER
 PORT = 18150
+GIB = 1024**3
+MIN_FREE_GIB = 18  # Lab safety margin, not an upstream sizing guarantee.
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / ".lab03"
 BIN = STATE / "bin"
@@ -77,6 +79,20 @@ def run(args, *, cwd=None, env=None, capture=False, log=None, timeout=120):
     return ""
 
 
+def check_disk_space(workspace, docker_root):
+    require(docker_root.is_absolute() and docker_root.is_dir(),
+            "Cannot inspect Docker storage directory locally.")
+    workspace_free = shutil.disk_usage(workspace).free
+    docker_free = shutil.disk_usage(docker_root).free
+    free = min(workspace_free, docker_free)
+    summary = (f"workspace={workspace_free / GIB:.3f} GiB; "
+               f"Docker={docker_free / GIB:.3f} GiB; minimum={MIN_FREE_GIB} GiB")
+    print("Disk preflight:", summary)
+    require(free >= MIN_FREE_GIB * GIB,
+            f"Insufficient disk space ({summary}); lab safety margin, not upstream requirement")
+    return free
+
+
 def check_host():
     require(os.environ.get("CODESPACES") == "true" and os.environ.get("CODESPACE_NAME"),
             "Run only inside the dedicated GitHub Codespace, not on your Mac.")
@@ -91,8 +107,7 @@ def check_host():
     info = json.loads(run(["docker", "info", "--format", "{{json .}}"], capture=True))
     require(info["NCPU"] >= 4 and info["MemTotal"] >= 14 * 1024**3,
             "Choose the instructor's 4-core / 16 GB machine or larger.")
-    free = shutil.disk_usage(ROOT).free
-    require(free >= 20 * 1024**3, "Need at least 20 GiB free for initial image pulls (lab guard, not upstream requirement).")
+    free = check_disk_space(ROOT, Path(info["DockerRootDir"]))
     nodes = run(["docker", "ps", "-a", "--filter", "label=io.x-k8s.kind.cluster",
                  "--format", "{{.Names}}"], capture=True)
     require(not nodes, "Existing kind nodes detected; use a fresh dedicated Codespace.")
