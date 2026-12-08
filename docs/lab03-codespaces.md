@@ -26,12 +26,22 @@ The lab uses a dedicated Codespace; existing Mac clusters and memory stores are 
    ```bash
    python3 scripts/lab03/codespaces.py forward
    ```
-   In a separate Mac terminal:
+   In a separate Mac terminal, keep this SSH session running:
    ```bash
-   gh codespace ports visibility 18150:private -c <codespace-name>
-   gh codespace ports forward 18150:18150 -c <codespace-name>
+   gh codespace ssh -c <codespace-name> -- -N -o ExitOnForwardFailure=yes \
+     -L 127.0.0.1:18151:127.0.0.1:18150
    ```
-   From another Mac terminal, `curl --fail http://127.0.0.1:18150/healthz`. Do not expose a public port. Stage 2 creates scoped X-Ray tenant and agent credentials separately. Never paste tokens or startup logs into chat.
+   From another Mac terminal, `curl --fail http://127.0.0.1:18151/healthz`.
+   Verified live 2026-12-08: SSH listener bound to Mac loopback 18151 and health HTTP 200. The earlier ports visibility command returned 404 before port registration; 18150 was occupied on Mac, and the GitHub CLI port-forward process exited after announcing forwarding to 18151 (reason unknown). Do not kill unrelated listeners. No public port is needed. Both the SSH and kubectl forwarding processes must remain running.
+   Stage 2 creates scoped X-Ray tenant and agent credentials separately. Never paste tokens or startup logs into chat.
+
+For a new Codespace shell, the installed tools and private cluster context are selected with:
+```bash
+export PATH="$PWD/.lab03/bin:$PATH"
+export KUBECONFIG="$PWD/.lab03/kubeconfig"
+flux get all -A
+```
+
 
 ## EGO chart correction (bundle 1.0.1)
 
