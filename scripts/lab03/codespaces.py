@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -81,7 +82,7 @@ def check_host():
             "Run only inside the dedicated GitHub Codespace, not on your Mac.")
     require(platform.system() == "Linux" and platform.machine() == "x86_64",
             "This tool set is pinned for Linux amd64.")
-    for tool in ("git", "docker", "curl", "jq", "openssl", "bash", "kubectl"):
+    for tool in ("git", "docker", "curl", "jq", "openssl", "bash"):
         require(shutil.which(tool), f"Missing base-image dependency: {tool}")
     require(not os.environ.get("DOCKER_HOST") or
             os.environ["DOCKER_HOST"] == "unix:///var/run/docker.sock",
@@ -129,12 +130,19 @@ def install_tools():
                 shutil.copyfile(path, target)
             target.chmod(0o700)
             print("Verified", name, version)
-    # The base image's kubectl must be compatible with Kubernetes 1.37.
-    version = json.loads(run(["kubectl", "version", "--client", "-o", "json"], capture=True))
-    minor = re.match(r"\d+", version["clientVersion"]["minor"])
-    require(version["clientVersion"]["major"] == "1" and minor and
-            abs(int(minor.group()) - 37) <= 1,
-            "Base-image kubectl is outside the supported 1.37 minor-version skew; install a compatible client and retry in a fresh Codespace.")
+    # Pin kubectl to the instructor's node version; verify against the official
+    # Kubernetes release checksum over HTTPS before executing it.
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        tmp = Path(tmp)
+        url = "https://dl.k8s.io/release/v1.37.0/bin/linux/amd64/kubectl"
+        download(url, tmp / "kubectl")
+        download(url + ".sha256", tmp / "kubectl.sha256")
+        expected = (tmp / "kubectl.sha256").read_text().strip().split()[0]
+        require(re.fullmatch(r"[0-9a-f]{64}", expected) and sha256(tmp / "kubectl") == expected,
+                "kubectl release checksum mismatch.")
+        shutil.copyfile(tmp / "kubectl", BIN / "kubectl")
+        (BIN / "kubectl").chmod(0o700)
+    print("Verified kubectl v1.37.0")
 
 
 def tree_hashes(root):
@@ -234,7 +242,9 @@ def readiness():
     kube("get", "helmreleases", "-A")
     releases = json.loads(kube("get", "helmreleases", "-A", "-o", "json", capture=True))
     expected = {("agentgateway-system", "agentgateway"), ("xray", "xray"),
-                ("ego", "ego"), ("kagent", "kagent")}
+                ("ego", "ego"), ("kagent", "kagent"), ("ate-system", "substrate"),
+                ("ate-system", "substrate-atelet"),
+                ("podcertificate-controller-system", "substrate-podcert")}
     observed = {(x["metadata"]["namespace"], x["metadata"]["name"]) for x in releases["items"]}
     require(expected <= observed, "Expected Helm releases missing.")
     for item in releases["items"]:
@@ -260,7 +270,51 @@ def readiness():
     # Record image IDs, not pod environments or startup logs (admin token).
     kube("-n", "xray", "get", "pods", "-o",
          "custom-columns=NAME:.metadata.name,IMAGE:.status.containerStatuses[*].image,IMAGEID:.status.containerStatuses[*].imageID")
-    print("Core readiness checks passed. Gateway/LB and MCP health/auth require separate smoke evidence.")
+    print("Core readiness checks passed. Gateway/LB remains separately observable.")
+    smoke()
+
+
+def smoke():
+    # Own the process and refuse to probe a port already bound by someone else.
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", PORT))
+        except OSError as exc:
+            raise Blocked("X-Ray smoke port is already in use.") from exc
+    with (STATE / "xray-forward.log").open("a") as output:
+        proc = subprocess.Popen(["kubectl", "--kubeconfig", str(KCFG), "--context", CONTEXT,
+                                 "-n", "xray", "port-forward", "--address", "127.0.0.1",
+                                 "svc/xray", f"{PORT}:80"], env=child_env(),
+                                stdout=output, stderr=subprocess.STDOUT)
+        try:
+            health = "http://127.0.0.1:" + str(PORT) + "/healthz"
+            for _ in range(30):
+                require(proc.poll() is None, "Owned port-forward exited.")
+                result = subprocess.run(["curl", "--silent", "--max-time", "2",
+                                         "--output", "/dev/null", "--write-out", "%{http_code}",
+                                         health], env=child_env(), capture_output=True, text=True)
+                if result.returncode == 0 and result.stdout == "200":
+                    break
+                time.sleep(1)
+            else:
+                raise Blocked("X-Ray health did not return HTTP 200.")
+            require(proc.poll() is None, "Owned port-forward exited.")
+            code = run(["curl", "--silent", "--show-error", "--max-time", "10",
+                        "--output", "/dev/null", "--write-out", "%{http_code}",
+                        "-H", "Content-Type: application/json",
+                        "-H", "Accept: application/json, text/event-stream",
+                        "--data", '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"lab03-smoke","version":"1"}}}',
+                        f"http://127.0.0.1:{PORT}/mcp"], capture=True)
+            require(code in ("401", "403"), f"Unauthenticated MCP was not denied as expected: HTTP {code}.")
+            print("X-Ray health HTTP 200; unauthenticated MCP HTTP", code)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
 
 
 def deploy(tag):
@@ -309,6 +363,7 @@ def main():
     deploy_parser = sub.add_parser("deploy")
     deploy_parser.add_argument("--tag", help="Optional explicit existing OCI tag; source tree must still match")
     sub.add_parser("status")
+    sub.add_parser("smoke")
     sub.add_parser("forward")
     args = parser.parse_args()
     try:
@@ -321,11 +376,13 @@ def main():
             check_context()
             if args.action == "status":
                 readiness()
+            elif args.action == "smoke":
+                smoke()
             elif args.action == "forward":
                 # Foreground only; interrupt this terminal to stop.
                 kube("-n", "xray", "port-forward", "--address", "127.0.0.1",
                      "svc/xray", f"{PORT}:80", timeout=None)
-    except (Blocked, subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
+    except (Blocked, subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError) as exc:
         # Avoid echoing commands with possible sensitive arguments or raw logs.
         message = str(exc) if isinstance(exc, Blocked) else type(exc).__name__
         print(f"LAB03 BLOCKED/PARTIAL: {message}. Inspect private state/logs; no automatic cleanup.", file=sys.stderr)
