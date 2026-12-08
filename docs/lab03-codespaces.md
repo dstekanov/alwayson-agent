@@ -21,7 +21,7 @@ The lab uses a dedicated Codespace; existing Mac clusters and memory stores are 
    python3 scripts/lab03/codespaces.py preflight
    python3 scripts/lab03/codespaces.py deploy
    ```
-   Execute sequentially; stop on any failure. Deploy refuses non-Codespaces hosts, existing kind nodes, pre-existing state, invalid OCI descriptors and non-create plans. It verifies downloaded tool checksums, selects the instructor's latest published semver release (or explicit tag), independently records the bootstrap checkout commit b29cb3beda905af1594107a5eadd5c197cf3ea29, and pins the resolved OCI digest in a local copy of Flux configuration. The release may legitimately lag Git HEAD; resource measurements are advisory, not invented minimums. No upstream pushes. The universal devcontainer image and Flux controller manifests still resolve versions at runtime; record actual versions/digests. This harness is not yet live validated.
+   Execute sequentially; stop on any failure. Deploy refuses non-Codespaces hosts, existing kind nodes, pre-existing state, invalid OCI descriptors and non-create plans. It verifies downloaded tool checksums, selects the instructor's latest published semver release (or explicit tag), independently records the bootstrap checkout commit b29cb3beda905af1594107a5eadd5c197cf3ea29, and pins the resolved OCI digest in a local copy of Flux configuration. The release may legitimately lag Git HEAD; resource measurements are advisory, not invented minimums. No upstream pushes. The universal devcontainer image and Flux controller manifests still resolve versions at runtime; record actual versions/digests. The original deployment and scoped EGO repair passed live readiness and X-Ray smoke on 2026-12-08. Fresh deployment with the integrated correction remains untested.
 4. If deployment succeeds, in a Codespace terminal:
    ```bash
    python3 scripts/lab03/codespaces.py forward
@@ -32,6 +32,12 @@ The lab uses a dedicated Codespace; existing Mac clusters and memory stores are 
    gh codespace ports forward 18150:18150 -c <codespace-name>
    ```
    From another Mac terminal, `curl --fail http://127.0.0.1:18150/healthz`. Do not expose a public port. Stage 2 creates scoped X-Ray tenant and agent credentials separately. Never paste tokens or startup logs into chat.
+
+## EGO chart correction (bundle 1.0.1)
+
+The original bundle references unavailable EGO chart 0.8.3, also deprecated upstream. The live repair via ResourceSet Kustomization patches changed only the EGO chart to 0.10.3. All ten HelmReleases, both releases Kustomizations, MemoryCell CRD and X-Ray rollout passed; gateway Programmed=True, X-Ray health HTTP 200 and unauthenticated MCP HTTP 401. The X-Ray image digest is sha256:4ce7cc0e2d2da18d1edbbe3fe6ae7eb7f843470e768754d9364fb1c5de4e7370.
+
+For new deployments the same overlay is included automatically only for the exact observed OCI bundle digest sha256:a9a8f9de27f03243115eaa09dc03ab1a7d1c37b2e0243aa23db5a3fd5c12cea4. Existing healthy clusters need no changes. For an existing affected cluster, run `python3 scripts/lab03/repair_ego.py` for dry-run or add `--apply` to apply the repair. Keep the trial EGO UI private (auth disabled). No new rollout has been performed for the integrated bootstrap change.
 
 ## Evidence / failure handling
 
