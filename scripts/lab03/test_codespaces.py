@@ -4,12 +4,37 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 import codespaces as lab
 
 
 class Contracts(unittest.TestCase):
+    def test_disk_guard_accepts_rounded_20_gib(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(lab.shutil, "disk_usage", side_effect=[
+                Mock(free=19 * lab.GIB + 123), Mock(free=19 * lab.GIB + 123)
+            ]):
+                self.assertEqual(lab.check_disk_space(root, root), 19 * lab.GIB + 123)
+
+    def test_disk_guard_checks_both_filesystems(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for counts in ((25 * lab.GIB, 18 * lab.GIB - 1),
+                           (18 * lab.GIB - 1, 25 * lab.GIB)):
+                with patch.object(lab.shutil, "disk_usage", side_effect=[
+                    Mock(free=counts[0]), Mock(free=counts[1])
+                ]), self.assertRaises(lab.Blocked):
+                    lab.check_disk_space(root, root)
+            with patch.object(lab.shutil, "disk_usage", return_value=Mock(free=18 * lab.GIB)):
+                self.assertEqual(lab.check_disk_space(root, root), 18 * lab.GIB)
+
+    def test_disk_guard_rejects_uninspectable_docker_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(lab.Blocked):
+                lab.check_disk_space(Path(tmp), Path(tmp) / "missing")
+
     def test_tag_selection(self):
         self.assertEqual(lab.candidates("latest\n1.2.9\n1.2.10\n2.0.0\n1.2.9"), ["2.0.0", "1.2.10", "1.2.9"])
         self.assertEqual(lab.candidates("1.2.0\n2.0.0", "1.2.0"), ["1.2.0"])
