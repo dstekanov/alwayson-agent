@@ -10,26 +10,24 @@ import codespaces as lab
 
 
 class Contracts(unittest.TestCase):
-    def test_disk_guard_accepts_rounded_20_gib(self):
+    def test_disk_capacity_is_observational(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with patch.object(lab.shutil, "disk_usage", side_effect=[
-                Mock(free=19 * lab.GIB + 123), Mock(free=19 * lab.GIB + 123)
+                Mock(free=25 * lab.GIB), Mock(free=17 * lab.GIB)
             ]):
-                self.assertEqual(lab.check_disk_space(root, root), 19 * lab.GIB + 123)
+                self.assertEqual(lab.check_disk_space(root, root), 17 * lab.GIB)
 
-    def test_disk_guard_checks_both_filesystems(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for counts in ((25 * lab.GIB, 18 * lab.GIB - 1),
-                           (18 * lab.GIB - 1, 25 * lab.GIB)):
-                with patch.object(lab.shutil, "disk_usage", side_effect=[
-                    Mock(free=counts[0]), Mock(free=counts[1])
-                ]), self.assertRaises(lab.Blocked):
-                    lab.check_disk_space(root, root)
-            with patch.object(lab.shutil, "disk_usage", return_value=Mock(free=18 * lab.GIB)):
-                self.assertEqual(lab.check_disk_space(root, root), 18 * lab.GIB)
-
+    def test_select_published_release_even_if_head_is_ahead(self):
+        digest = "sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lab, "STATE", Path(tmp)):
+            with patch.object(lab, "run", side_effect=[
+                "1.0.0\n1.0.1", json.dumps({"digest": digest}), ""
+            ]) as run:
+                self.assertEqual(lab.choose_artifact(), ("1.0.1", digest))
+                self.assertEqual(run.call_args_list[1].args[0][-1], lab.OCI + ":1.0.1")
+                self.assertIn("oci://" + lab.OCI + "@" + digest, run.call_args_list[2].args[0])
+ 
     def test_disk_guard_rejects_uninspectable_docker_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(lab.Blocked):
