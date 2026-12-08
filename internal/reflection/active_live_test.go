@@ -117,13 +117,13 @@ func TestLiveActiveIssueReflection(t *testing.T) {
 	snap := meter.Snapshot()
 	var reflected bool
 	for _, model := range snap.Models {
-		if model.Model == "gemini-3.8-flash" && model.Requests > 0 {
+		if model.Model == gemini.GenerateModel && model.Requests > 0 {
 			reflected = true
 			t.Logf("reflection requests=%d input=%d output=%d thinking=%d unknown=%d cost_status=%s", model.Requests, model.Input, model.Output, model.Thinking, model.UnknownUsage, model.CostStatus)
 		}
 	}
 	if !reflected {
-		t.Fatal("no gemini-3.8-flash usage was recorded")
+		t.Fatal("no " + gemini.GenerateModel + " usage was recorded")
 	}
 	_ = rec
 	if after := kubectlContext(t); after != before {

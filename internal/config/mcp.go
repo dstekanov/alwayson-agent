@@ -24,6 +24,12 @@ type MCPToolAllow struct {
 	Tools  []string
 }
 
+// TrustedEndpoint is one exact HTTPS URL the process may dial for a named server.
+type TrustedEndpoint struct {
+	Name string
+	URL  string
+}
+
 // MCPHeader is one --mcp-header value after validation.
 // Value is kept for the HTTP client and is not part of flag or log text.
 type MCPHeader struct {
@@ -79,6 +85,13 @@ func (c *Config) validateMCP() error {
 	if err := requireGitHubOwners(servers, owners); err != nil {
 		return err
 	}
+	trusted, err := parseTrusted(c.trustedArgs)
+	if err != nil {
+		return err
+	}
+	if err := requireTrusted(servers, trusted); err != nil {
+		return err
+	}
 	if err := validateListen(c.MCPListen); err != nil {
 		return err
 	}
@@ -86,6 +99,7 @@ func (c *Config) validateMCP() error {
 	c.MCPHeaders = headers
 	c.MCPAllow = allow
 	c.GitHubOwners = owners
+	c.TrustedHTTPS = trusted
 	return nil
 }
 
@@ -141,13 +155,98 @@ func parseMCPServer(s string) (MCPServer, error) {
 		return MCPServer{}, fmt.Errorf("invalid --mcp-server URL scheme (want http or https)")
 	}
 	if !literalLoopback(u.Hostname()) {
-		return MCPServer{}, fmt.Errorf("invalid --mcp-server URL host (want 127.0.0.1 or ::1)")
+		if u.Scheme != "https" || u.Port() == "" {
+			return MCPServer{}, fmt.Errorf("invalid --mcp-server URL host (want 127.0.0.1 or ::1, or https with an explicit port listed in --mcp-trusted-https)")
+		}
 	}
 	if u.Path == "" || u.Path == "/" {
 		u.Path = "/mcp"
 	}
 	u.RawPath = ""
 	return MCPServer{Name: name, URL: u.String()}, nil
+}
+
+func parseTrusted(raw []string) ([]TrustedEndpoint, error) {
+	seen := map[string]bool{}
+	var out []TrustedEndpoint
+	for _, item := range raw {
+		name, rest, ok := strings.Cut(strings.TrimSpace(item), "=")
+		name = strings.TrimSpace(name)
+		rest = strings.TrimSpace(rest)
+		if !ok || !safeName(name) || rest == "" {
+			return nil, fmt.Errorf("invalid --mcp-trusted-https (want name=https://host:port/path)")
+		}
+		u, err := url.Parse(rest)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path == "" || u.Path == "/" {
+			return nil, fmt.Errorf("invalid --mcp-trusted-https URL (want https://host:port/path)")
+		}
+		if literalLoopback(u.Hostname()) {
+			return nil, fmt.Errorf("invalid --mcp-trusted-https host (loopback does not use this flag)")
+		}
+		if strings.ContainsAny(u.Hostname(), "*?") || strings.Contains(u.Path, "*") {
+			return nil, fmt.Errorf("invalid --mcp-trusted-https (wildcards are not allowed)")
+		}
+		u.RawPath = ""
+		if seen[name] {
+			return nil, fmt.Errorf("duplicate --mcp-trusted-https name %q", name)
+		}
+		seen[name] = true
+		out = append(out, TrustedEndpoint{Name: name, URL: u.String()})
+	}
+	return out, nil
+}
+
+func requireTrusted(servers []MCPServer, trusted []TrustedEndpoint) error {
+	byName := map[string]string{}
+	for _, item := range trusted {
+		byName[item.Name] = item.URL
+	}
+	for _, server := range servers {
+		if server.URL == "" {
+			continue
+		}
+		u, err := url.Parse(server.URL)
+		if err != nil {
+			return err
+		}
+		if literalLoopback(u.Hostname()) {
+			if _, ok := byName[server.Name]; ok {
+				return fmt.Errorf("invalid --mcp-trusted-https %q (that server is loopback)", server.Name)
+			}
+			continue
+		}
+		want, ok := byName[server.Name]
+		if !ok || want != server.URL {
+			return fmt.Errorf("invalid --mcp-server %q (non-loopback https requires the same URL in --mcp-trusted-https)", server.Name)
+		}
+	}
+	for _, item := range trusted {
+		found := false
+		for _, server := range servers {
+			if server.Name == item.Name && server.URL == item.URL {
+				found = true
+			}
+		}
+		if !found {
+			return fmt.Errorf("invalid --mcp-trusted-https %q (no matching --mcp-server)", item.Name)
+		}
+	}
+	return nil
+}
+
+// TokenEnvName is MCP_<NAME>_TOKEN. The value is read by the process and is not a flag.
+func TokenEnvName(server string) string {
+	var b strings.Builder
+	b.WriteString("MCP_")
+	for _, r := range strings.ToUpper(server) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	b.WriteString("_TOKEN")
+	return b.String()
 }
 
 func parseAllow(raw []string, servers []MCPServer) ([]MCPToolAllow, error) {

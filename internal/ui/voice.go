@@ -291,7 +291,7 @@ func (o Options) finishVoice(lease usage.Lease, started time.Time, totals *voice
 
 func voiceAllowed(name string) bool {
 	switch name {
-	case "get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage":
+	case "get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage", "get_rules", "get_predictions":
 		return true
 	default:
 		return false
@@ -300,7 +300,7 @@ func voiceAllowed(name string) bool {
 
 func liveConfig(instructions, model string) *genai.LiveConnectConfig {
 	decls := []*genai.FunctionDeclaration{}
-	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage"} {
+	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage", "get_rules", "get_predictions"} {
 		decls = append(decls, &genai.FunctionDeclaration{
 			Name:                 name,
 			Description:          "Read-only alwayson tool " + name,

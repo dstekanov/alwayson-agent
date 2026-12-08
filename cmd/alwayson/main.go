@@ -27,14 +27,17 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/controller"
 	"github.com/dstekanov/alwayson-learn/internal/gemini"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
+	"github.com/dstekanov/alwayson-learn/internal/knowledge"
 	"github.com/dstekanov/alwayson-learn/internal/kube"
 	"github.com/dstekanov/alwayson-learn/internal/logger"
 	mcpclient "github.com/dstekanov/alwayson-learn/internal/mcp/client"
 	"github.com/dstekanov/alwayson-learn/internal/mcp/route"
 	mcpserver "github.com/dstekanov/alwayson-learn/internal/mcp/server"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/predict"
 	"github.com/dstekanov/alwayson-learn/internal/prompt"
 	"github.com/dstekanov/alwayson-learn/internal/reflection"
+	"github.com/dstekanov/alwayson-learn/internal/rules"
 	"github.com/dstekanov/alwayson-learn/internal/ui"
 	"github.com/dstekanov/alwayson-learn/internal/usage"
 	"github.com/dstekanov/alwayson-learn/internal/version"
@@ -145,11 +148,27 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 	issues := issue.NewStore()
 	eventLog := observe.NewEventLog(0)
 	services := observe.NewServiceCache(0)
-	health := reflection.NewHealthStore()
 	workspaceHint := strings.TrimSpace(cfg.Workspace)
 	if workspaceHint == "" {
 		workspaceHint = cluster.Context
 	}
+	patterns := predict.NewBaseline(time.Hour, 3, time.Hour)
+	var ruleStore *rules.Store
+	if cfg.ReflectionRules {
+		ruleStore = rules.New(20, time.Hour, nil)
+		parsed, ttls, err := cfg.OperatorRules(workspaceHint)
+		if err != nil {
+			fmt.Fprintf(stderr, "alwayson: %v\n", err)
+			return 1
+		}
+		for i, rule := range parsed {
+			if _, err := ruleStore.Add(rule, ttls[i]); err != nil {
+				fmt.Fprintf(stderr, "alwayson: %v\n", err)
+				return 1
+			}
+		}
+	}
+	health := reflection.NewHealthStore()
 	limitDefaults, limitModels, err := usage.ParseLimits(cfg.ModelLimits())
 	if err != nil {
 		fmt.Fprintf(stderr, "alwayson: %v\n", err)
@@ -163,12 +182,16 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 	var mcpSrv *mcpserver.Server
 	if cfg.MCPListen != "" {
 		mcpSrv = mcpserver.New(cfg.MCPListen, version.Current(), log, mcpserver.Sources{
-			Issues:   issues,
-			Events:   eventLog,
-			Services: services,
-			Catalog:  catStore,
-			Health:   health,
-			Usage:    meter,
+			Issues:      issues,
+			Events:      eventLog,
+			Services:    services,
+			Catalog:     catStore,
+			Health:      health,
+			Usage:       meter,
+			Rules:       ruleStore,
+			Predictions: patterns,
+			Workspace:   workspaceHint,
+			Cluster:     cluster.Server,
 		})
 	}
 
@@ -238,13 +261,17 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 			DisabledReason:  reason,
 			DecisionTimeout: cfg.EffectiveDecisionTimeout(),
 			Usage:           meter,
+			Objects:         analyzer.KubeReader{Client: client},
+			Rules:           ruleStore,
+			Patterns:        patterns,
+			Policy:          notePolicy{client: xrayClient},
 		}, log)
 		if err != nil {
 			fmt.Fprintf(stderr, "alwayson: %v\n", err)
 			return 1
 		}
 		pipeline.Start(ctx)
-		prepareReflection(ctx, cfg, log, health, xrayClient, issues, eventLog, services, catStore, meter, workspace, cluster.Server)
+		prepareReflection(ctx, cfg, log, health, xrayClient, issues, eventLog, services, catStore, meter, workspace, cluster.Server, ruleStore, patterns)
 		log.Info().
 			Str("xrayServer", cfg.XRayServer).
 			Str("xrayMap", cfg.XRayMap).
@@ -489,7 +516,7 @@ func nodesFromXRay(services []xray.Service) []catalog.Node {
 	return out
 }
 
-func prepareReflection(ctx context.Context, cfg config.Config, log zerolog.Logger, health *reflection.HealthStore, client *xray.Client, issues *issue.Store, events *observe.EventLog, services *observe.ServiceCache, cat *catalog.Store, meter *usage.Tracker, workspace, cluster string) {
+func prepareReflection(ctx context.Context, cfg config.Config, log zerolog.Logger, health *reflection.HealthStore, client *xray.Client, issues *issue.Store, events *observe.EventLog, services *observe.ServiceCache, cat *catalog.Store, meter *usage.Tracker, workspace, cluster string, ruleStore *rules.Store, patterns *predict.Baseline) {
 	if !cfg.Reflection {
 		return
 	}
@@ -535,9 +562,11 @@ func prepareReflection(ctx context.Context, cfg config.Config, log zerolog.Logge
 		MaxCostUSD:      cfg.ReflectionMaxCost,
 		IssueDebounce:   cfg.ReflectionIssueDebounce,
 		CriticalBypass:  cfg.ReflectionCriticalBypass,
+		RulesEnabled:    cfg.ReflectionRules,
 		Prompts:         loader,
 	}, reflection.Deps{
 		Model: model, Memory: client, Issues: issues, Events: events, Services: services, Catalog: cat, Health: health, Usage: meter,
+		Rules: ruleStore, Predictions: patterns,
 	}, log)
 	if issues != nil {
 		issues.OnChange(runner.NotifyIssueChange)
@@ -615,6 +644,25 @@ func prepareDecider(cfg config.Config, log zerolog.Logger) (bool, analyzer.Decid
 	return true, analyzer.GeminiDecider{Client: client}, ""
 }
 
+type notePolicy struct {
+	client *xray.Client
+}
+
+func (p notePolicy) Policy(ctx context.Context, iss issue.Issue) ([]analyzer.PolicyInput, error) {
+	if p.client == nil || strings.TrimSpace(iss.Key.Service) == "" {
+		return nil, nil
+	}
+	notes, err := p.client.SearchMemory(ctx, iss.Key.Service, "type=reflection", 8)
+	if err != nil {
+		return nil, err
+	}
+	converted := make([]knowledge.Note, 0, len(notes))
+	for _, note := range notes {
+		converted = append(converted, knowledge.Note{QN: note.QN, Text: note.Text, At: note.At, Attrs: note.Attrs})
+	}
+	return analyzer.PolicyFromNotes(converted, iss, time.Now()), nil
+}
+
 func mcpSpecs(cfg config.Config) []mcpclient.ServerSpec {
 	headers := map[string]http.Header{}
 	for _, header := range cfg.MCPHeaders {
@@ -623,20 +671,42 @@ func mcpSpecs(cfg config.Config) []mcpclient.ServerSpec {
 		}
 		headers[header.Server].Add(header.Key, header.Value)
 	}
+	trusted := map[string]string{}
+	for _, item := range cfg.TrustedHTTPS {
+		trusted[item.Name] = item.URL
+	}
 	specs := make([]mcpclient.ServerSpec, 0, len(cfg.MCPServers))
 	for _, server := range cfg.MCPServers {
 		hdr := headers[server.Name].Clone()
 		if githubServer(server.Name) {
 			hdr = withGitHubBearer(hdr)
+		} else {
+			hdr = withEnvBearer(server.Name, hdr)
 		}
 		specs = append(specs, mcpclient.ServerSpec{
-			Name:    server.Name,
-			URL:     server.URL,
-			Command: append([]string(nil), server.Command...),
-			Headers: hdr,
+			Name:       server.Name,
+			URL:        server.URL,
+			Command:    append([]string(nil), server.Command...),
+			Headers:    hdr,
+			TrustedURL: trusted[server.Name],
 		})
 	}
 	return specs
+}
+
+func withEnvBearer(server string, hdr http.Header) http.Header {
+	if hdr.Get("Authorization") != "" {
+		return hdr
+	}
+	token := strings.TrimSpace(os.Getenv(config.TokenEnvName(server)))
+	if token == "" {
+		return hdr
+	}
+	if hdr == nil {
+		hdr = make(http.Header)
+	}
+	hdr.Set("Authorization", "Bearer "+token)
+	return hdr
 }
 
 func githubServer(name string) bool {

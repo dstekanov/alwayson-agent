@@ -339,6 +339,20 @@ func (f *fakeCaller) CallTool(_ context.Context, _, tool string, args map[string
 	return f.fn(tool, args)
 }
 
+func TestOwnedMemoryMapReadsSessionAndTenantDescriptions(t *testing.T) {
+	session, err := ownedMemoryMap(`Write one note into your own notes (the "session" map) so a later conversation can recall it.`)
+	if err != nil || session != "session" {
+		t.Fatalf("session = %q %v", session, err)
+	}
+	tenant, err := ownedMemoryMap(`Save to the shared memory map "mem.p19a", in one of two forms.`)
+	if err != nil || tenant != "mem.p19a" {
+		t.Fatalf("tenant = %q %v", tenant, err)
+	}
+	if _, err := ownedMemoryMap("remember something"); err == nil {
+		t.Fatal("an unnamed description was accepted")
+	}
+}
+
 func sessionTools(memoryMap string) []mcpclient.ToolInfo {
 	return []mcpclient.ToolInfo{
 		{Name: toolSearch, Description: "search"},

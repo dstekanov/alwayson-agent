@@ -24,6 +24,7 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/controller"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/rules"
 	"github.com/dstekanov/alwayson-learn/internal/usage"
 	"github.com/dstekanov/alwayson-learn/internal/xray"
 )
@@ -68,10 +69,20 @@ type Options struct {
 	MaxDecisionTokens   int
 	// Recaller loads typed history. Nil reads other issues from the store.
 	Recaller Recaller
+	// Policy loads typed prior knowledge. Nil sends no policy block.
+	Policy PolicySource
 	// RecallTimeout bounds that load. Zero uses 2s.
 	RecallTimeout time.Duration
 	// Usage counts decision attempts. Nil leaves counting off.
 	Usage *usage.Tracker
+	// Objects reads Kubernetes metadata. Nil keeps exact-name catalog lookup.
+	Objects ObjectReader
+	// Rules gates warning issues when the operator enabled them. Nil matches nothing.
+	Rules *rules.Store
+	// Patterns counts repeated warnings. Nil leaves prediction off. It does not open issues.
+	Patterns interface {
+		Observe(workspace, cluster, service, reason, uid string, at time.Time)
+	}
 }
 
 // Analyzer consumes logged Warnings and dedup summaries.
@@ -97,13 +108,19 @@ type Analyzer struct {
 	timeout        time.Duration
 	recallTimeout  time.Duration
 	recaller       Recaller
+	policy         PolicySource
 	budget         *tokenBudget
 	usage          *usage.Tracker
-	decisionLog    zerolog.Logger
-	mu             sync.Mutex
-	ctx            context.Context
-	cancel         context.CancelFunc
-	wg             sync.WaitGroup
+	resolver       *Resolver
+	rules          *rules.Store
+	patterns       interface {
+		Observe(workspace, cluster, service, reason, uid string, at time.Time)
+	}
+	decisionLog zerolog.Logger
+	mu          sync.Mutex
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
 }
 
 // New builds an analyzer. The caller starts it. Thresholds must be finite,
@@ -171,8 +188,12 @@ func New(opts Options, log zerolog.Logger) (*Analyzer, error) {
 		timeout:        timeout,
 		recallTimeout:  recallTimeout,
 		recaller:       recaller,
+		policy:         opts.Policy,
 		budget:         newBudget(opts.MaxDecisionRequests, opts.MaxDecisionTokens),
 		usage:          opts.Usage,
+		resolver:       &Resolver{Reader: opts.Objects},
+		rules:          opts.Rules,
+		patterns:       opts.Patterns,
 	}, nil
 }
 
@@ -298,16 +319,20 @@ func (a *Analyzer) ingest(ctx context.Context, s controller.Summary) {
 		a.log.Warn().Err(err).Str("event.uid", s.EventUID).Msg("xray unavailable")
 		return
 	}
-	svc, err := a.client.Lookup(ctx, s.InvolvedName)
+	svc, how, err := a.resolveService(ctx, s)
 	if err != nil {
 		a.track(s, "", "lookup_failed", issue.MemoryUnwritten)
 		a.log.Warn().Err(err).Str("event.uid", s.EventUID).Str("involved.name", s.InvolvedName).Msg("xray lookup failed")
 		return
 	}
 	if svc == nil {
+		outcome := "unknown_service"
+		if how == "ambiguous" || how == "read_error" {
+			outcome = how
+		}
 		mem := a.rememberFact(ctx, s, nil)
-		a.track(s, "", "unknown_service", mem)
-		a.log.Info().Str("event.uid", s.EventUID).Str("involved.name", s.InvolvedName).Str("memory", mem).Msg("service unknown")
+		a.track(s, "", outcome, mem)
+		a.log.Info().Str("event.uid", s.EventUID).Str("involved.name", s.InvolvedName).Str("resolution", how).Str("memory", mem).Msg("service unresolved")
 		return
 	}
 	a.services.Put(serviceRecord(a.cluster, svc, a.now()))
@@ -319,6 +344,16 @@ func (a *Analyzer) ingest(ctx context.Context, s controller.Summary) {
 	}
 	sev := issue.FromBlast(svc.Blast, a.warnTh, a.critTh)
 	mem := a.rememberFact(ctx, s, svc)
+	if a.patterns != nil {
+		a.patterns.Observe(a.workspace, a.cluster, svc.Name, s.Reason, s.EventUID, a.now())
+	}
+	if sev == issue.Warning && a.rules != nil {
+		if rule, ok := a.rules.Apply(a.workspace, string(sev), svc.Name, s); ok {
+			a.track(s, svc.Name, "rule:"+rule.Action+":"+rule.ID, mem)
+			a.log.Info().Str("event.uid", s.EventUID).Str("service", svc.Name).Str("rule", rule.ID).Str("action", rule.Action).Msg("warning matched an operator rule")
+			return
+		}
+	}
 	if sev == issue.Info {
 		a.track(s, svc.Name, "remembered", mem)
 		a.log.Info().

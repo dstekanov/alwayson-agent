@@ -94,6 +94,8 @@ func Register(mux *http.ServeMux, o Options) {
 	mux.HandleFunc("GET /api/services", o.tool("get_services"))
 	mux.HandleFunc("GET /api/health", o.tool("get_health"))
 	mux.HandleFunc("GET /api/usage", o.tool("get_usage"))
+	mux.HandleFunc("GET /api/rules", o.tool("get_rules"))
+	mux.HandleFunc("GET /api/predictions", o.tool("get_predictions"))
 	mux.HandleFunc("GET /api/dependencies", o.tool("get_dependencies"))
 	mux.HandleFunc("GET /api/graph", o.graph)
 	mux.HandleFunc("POST /api/chat", o.chat)

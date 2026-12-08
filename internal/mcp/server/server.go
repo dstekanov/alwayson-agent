@@ -89,6 +89,14 @@ func New(addr string, info version.Info, log zerolog.Logger, src Sources) *Serve
 		Name:        "get_usage",
 		Description: "Return per-model usage counters, errors, estimates, and local cap state. Costs are estimates, not an invoice. Read-only.",
 	}, s.getUsage)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_rules",
+		Description: "List operator temporary ingest rules and their status. Empty when rules are off. Read-only. Model output cannot add a rule.",
+	}, s.getRules)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_predictions",
+		Description: "List observed recurrence records. Likelihood is unknown. A prediction does not open an issue. Read-only.",
+	}, s.getPredictions)
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return srv
 	}, &mcp.StreamableHTTPOptions{

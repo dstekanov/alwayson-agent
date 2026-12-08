@@ -10,6 +10,28 @@ Learning implementation of the always-on agent, plus a read-only Kubernetes and 
 
 The cluster still has no `atecontroller` workload. The public `v1.0.1` image comparison below is unchanged. No other cluster was queried.
 
+## Prompt 19 on 2026-12-07
+
+The seven audit gaps are implemented on local commit `3a29805c19f44527dbacbd1dc15d667464a3bd2f` plus uncommitted edits. The result table and the command log are in [build-log.md](build-log.md) under Prompt 19. The search-limit reproduction is in [xray-search-limits.md](xray-search-limits.md).
+
+| Gap | Result |
+|---|---|
+| Learning loop | Real X-Ray write, restart, and policy read. No live model call: `GEMINI_API_KEY` was unset. |
+| Remote MCP | Local TLS fixture and local tenant tokens. No abox deployment. |
+| Memory lifecycle | Add, replace, expire, reject, and restart on the disposable map. |
+| Service resolver | Deployment pod `web-86658cd85d-ljlvx` resolved to `web`. StatefulSet pod `web-0-0` resolved to `web-0`. |
+| Retrieval limits | `selected=105` with 20 and 100 returned. A 90000-byte node exceeded 65536 bytes. Paging is not implemented upstream. |
+| Predictions | Three `Failed` events became an active record with likelihood `unknown`. One event stayed insufficient. |
+| Dynamic rules | Default off. One scoped rule suppressed one warning and, after expiry, the next warning opened an issue. |
+
+`GET /api/health` on the disposable agent returned `status=unavailable` and `no reflection pass has been attempted`. That is the expected result with `--reflection=false`.
+
+`--reflection-call-timeout` now defaults to 3 minutes. The whole-pass timeout stays 5 minutes. The public GitHub tag `agent-substrate/substrate` `v1.0.1` is still published at `2026-11-20T02:04:40Z`. No instructor workload was queried, so the running digest stays unknown.
+
+## Prompt 19B on 2026-12-07
+
+The live learning gate is BLOCKED. A fresh map on `127.0.0.1:18138` loaded the reflection prompt. The agent on `127.0.0.1:18140` used `gemini-3.8-flash` with a 5-minute call timeout and a 12-minute pass timeout. `gemini-decision-1` applied verdict `critical` from starting severity `warning`: 268 input tokens, latency 263 ms. Both reflection calls then returned HTTP 503 `This model is currently experiencing high demand` in under 2 seconds. The 5-minute deadline was not reached. Memory written 0. Incident B was not created. An earlier attempt on a 3-minute call had returned HTTP 504 at 178 s. The negative policy cases remain the deterministic tests named in [build-log.md](build-log.md). Lab 03 Stage 1 planning is not blocked by this gate.
+
 ## References
 
 - This repo, published HEAD: [2c14124](https://github.com/dstekanov/alwayson-agent/commit/2c141246d32b) on `origin/main`.
@@ -107,7 +129,7 @@ Public registry read, manifest only, no pull:
 
 ## Reflection model
 
-`gemini-3.8-flash` is still the flag default. With an open critical issue it did not submit. The observed provider results were HTTP 503, described as high demand, and HTTP 504, `Deadline expired before operation could complete`. Those responses had no function call and no usage object. A copy of the reference client returned the same 504. One unforced call on `gemini-3-flash-preview` did return a `get_issues` call.
+The reflection flag default is now `gemini-3-flash-preview`. `gemini-3.8-flash` remains available with `--reflection-model=gemini-3.8-flash`. With an open critical issue that model did not submit. The observed provider results were HTTP 503, described as high demand, and HTTP 504, `Deadline expired before operation could complete`. Those responses had no function call and no usage object. A copy of the reference client returned the same 504. One unforced call on `gemini-3-flash-preview` did return a `get_issues` call.
 
 `gemini-3-flash-preview` is the model that submitted. Use `--reflection-model=gemini-3-flash-preview`. On 2026-12-06, with the embedder down, the reference prompt took 7 requests and about 12.0 s, and the stored prompt `p07-1` took 4 requests and about 9.9 s. Both submits were valid, status `degraded`, and `memory_written` was 0 because `search_memory` and `recall_memory` errored.
 

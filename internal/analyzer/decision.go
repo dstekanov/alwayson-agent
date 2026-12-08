@@ -12,6 +12,7 @@ import (
 
 	"github.com/dstekanov/alwayson-learn/internal/gemini"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
+	"github.com/dstekanov/alwayson-learn/internal/knowledge"
 	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
@@ -54,6 +55,19 @@ type DecisionInput struct {
 	Context    ContextInput   `json:"context"`
 	Events     []EventInput   `json:"events"`
 	History    []HistoryInput `json:"history,omitempty"`
+	Policy     []PolicyInput  `json:"policy,omitempty"`
+}
+
+// PolicyInput is a verified or grounded pattern for this service.
+// It has no statement, blast radius, or starting severity.
+type PolicyInput struct {
+	Key          string   `json:"key"`
+	Kind         string   `json:"kind"`
+	Service      string   `json:"service,omitempty"`
+	Verification string   `json:"verification"`
+	Status       string   `json:"status"`
+	Effect       string   `json:"effect,omitempty"`
+	Evidence     []string `json:"evidence,omitempty"`
 }
 
 // ServiceInput is the catalog identity the model is allowed to see.
@@ -106,6 +120,12 @@ type Decider interface {
 // A slow or failed recall must not block ingestion or remove the issue.
 type Recaller interface {
 	Recall(ctx context.Context, iss issue.Issue) ([]HistoryInput, error)
+}
+
+// PolicySource loads typed prior knowledge. A failure leaves policy empty.
+// The result is not a statement and does not change the starting severity by itself.
+type PolicySource interface {
+	Policy(ctx context.Context, iss issue.Issue) ([]PolicyInput, error)
 }
 
 // GeminiDecider adapts the Decisions client. It does not log the payload.
@@ -256,6 +276,7 @@ func (a *Analyzer) decideOne(ctx context.Context, job decisionJob) {
 		return
 	}
 	history := a.loadHistory(ctx, iss)
+	policy := a.loadPolicy(ctx, iss)
 	if ctx.Err() != nil {
 		if cur, found := a.store.Get(job.id); found {
 			iss = cur
@@ -277,7 +298,7 @@ func (a *Analyzer) decideOne(ctx context.Context, job decisionJob) {
 	}
 	// The enqueue generation is not a gate. This is the snapshot the model sees.
 	job.generation = iss.Generation
-	input, err := buildInput(iss, history)
+	input, err := buildInput(iss, history, policy)
 	if err != nil {
 		a.settle(job, iss.StartingSeverity, fallbackUpdate(fallbackPayload), time.Since(started))
 		return
@@ -354,6 +375,61 @@ func (a *Analyzer) finishUsage(lease usage.Lease, result ModelResult, err error,
 		act.Input, act.Output, act.Thinking = &in, &out, &think
 	}
 	a.usage.Finish(lease, act)
+}
+
+func (a *Analyzer) loadPolicy(ctx context.Context, iss issue.Issue) []PolicyInput {
+	if a.policy == nil {
+		return nil
+	}
+	recallCtx, cancel := context.WithTimeout(ctx, a.recallTimeout)
+	defer cancel()
+	rows, err := a.policy.Policy(recallCtx, iss)
+	if err != nil {
+		return nil
+	}
+	return rows
+}
+
+func boundPolicy(items []PolicyInput) []PolicyInput {
+	if len(items) == 0 {
+		return nil
+	}
+	if len(items) > maxDecisionHistory {
+		items = items[:maxDecisionHistory]
+	}
+	out := make([]PolicyInput, 0, len(items))
+	for _, item := range items {
+		if item.Effect == "" || item.Key == "" {
+			continue
+		}
+		row := PolicyInput{
+			Key: bound(item.Key), Kind: bound(item.Kind), Service: bound(item.Service),
+			Verification: bound(item.Verification), Status: bound(item.Status), Effect: bound(item.Effect),
+			Evidence: boundList(item.Evidence),
+		}
+		out = append(out, row)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// PolicyFromNotes converts reflection notes into decision policy for one issue.
+// The statement is not copied. Blast radius and severity are not read.
+func PolicyFromNotes(notes []knowledge.Note, iss issue.Issue, now time.Time) []PolicyInput {
+	view := knowledge.Project(notes, knowledge.Query{
+		Workspace: iss.Workspace, Cluster: iss.Cluster, Now: now, Limit: maxDecisionHistory,
+	})
+	rows := knowledge.MatchPolicy(view.Items, iss.Workspace, iss.Cluster, iss.Key.Service)
+	out := make([]PolicyInput, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, PolicyInput{
+			Key: row.Key, Kind: row.Kind, Service: row.Service, Verification: row.Verification,
+			Status: row.Status, Effect: row.Effect, Evidence: row.Evidence,
+		})
+	}
+	return out
 }
 
 func (a *Analyzer) loadHistory(ctx context.Context, iss issue.Issue) []HistoryInput {
@@ -435,7 +511,7 @@ func classifyDecision(err error) string {
 	}
 }
 
-func buildInput(iss issue.Issue, history []HistoryInput) (DecisionInput, error) {
+func buildInput(iss issue.Issue, history []HistoryInput, policy []PolicyInput) (DecisionInput, error) {
 	in := DecisionInput{
 		Generation: iss.Generation,
 		Workspace:  bound(iss.Workspace),
@@ -451,6 +527,7 @@ func buildInput(iss issue.Issue, history []HistoryInput) (DecisionInput, error) 
 		},
 		Events:  eventInputs(iss),
 		History: boundHistory(history),
+		Policy:  boundPolicy(policy),
 	}
 	if iss.Service.TierKnown {
 		tier := iss.Service.Tier
@@ -523,6 +600,10 @@ func fitInput(in DecisionInput) (DecisionInput, error) {
 		}
 		if len(in.History) > 0 {
 			in.History = in.History[:len(in.History)-1]
+			continue
+		}
+		if len(in.Policy) > 0 {
+			in.Policy = in.Policy[:len(in.Policy)-1]
 			continue
 		}
 		if len(in.Events) > 1 {

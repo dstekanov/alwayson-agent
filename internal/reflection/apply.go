@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/dstekanov/alwayson-learn/internal/knowledge"
 	mcpclient "github.com/dstekanov/alwayson-learn/internal/mcp/client"
 	"github.com/dstekanov/alwayson-learn/internal/xray"
 )
@@ -75,56 +76,45 @@ func (p *passRun) applyMemory(ctx context.Context, sub submission, evidence, ser
 }
 
 func (p *passRun) writeOne(ctx context.Context, op memoryOp, evidence, services map[string]bool) (string, error) {
-	if op.Op != "add" {
-		return "omitted", nil
+	notes, err := p.r.deps.Memory.SearchMemory(ctx, "reflection", "type=reflection", 8)
+	if err != nil {
+		return "uncertain", err
 	}
-	switch op.Kind {
-	case "pattern", "theory", "question", "fact":
-	default:
-		return "omitted", nil
-	}
-	statement := strings.Join(strings.Fields(op.Statement), " ")
-	if statement == "" || len(op.Evidence) == 0 {
-		return "omitted", nil
-	}
-	seen := map[string]bool{}
-	for _, id := range op.Evidence {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] || !evidence[id] {
-			return "omitted", nil
-		}
-		seen[id] = true
-	}
-	if op.Service != "" && !services[op.Service] {
-		return "omitted", nil
-	}
-	text := op.Kind + ": " + statement
-	titleID := op.Evidence[0]
-	if op.Key != "" {
-		titleID = op.Key
-	}
-	title := "reflection " + op.Kind + " " + titleID
-	attrs, err := xray.FormatAttrs([][2]string{
-		{"type", "reflection"},
-		{"kind", op.Kind},
-		{"workspace", p.r.cfg.Workspace},
-		{"cluster", p.r.cfg.Cluster},
-		{"evidence", strings.Join([]string(op.Evidence), " ")},
-		{"source", "reflection"},
-		{"model", p.r.cfg.Model},
-		{"prompt_version", p.rec.PromptVersion},
-		{"prompt_hash", p.rec.PromptHash},
-		{"prompt_source", safeAttr(p.rec.PromptSource)},
-		{"about", op.Service},
+	dec := knowledge.Decide(notesFrom(notes), knowledge.Op{
+		Op: op.Op, Key: op.Key, Target: op.Target, Kind: op.Kind, Statement: op.Statement,
+		Service: op.Service, Evidence: op.Evidence, Reason: op.Reason, Check: op.Check, Confidence: op.Confidence,
+	}, knowledge.Scope{
+		Workspace: p.r.cfg.Workspace, Cluster: p.r.cfg.Cluster, Model: p.r.cfg.Model,
+		Prompt: p.rec.PromptVersion, Hash: p.rec.PromptHash, Source: safeAttr(p.rec.PromptSource),
+		Evidence: evidence, Services: services, Now: p.r.cfg.Now(),
 	})
+	if dec.Class != "written" || dec.Write == nil {
+		return dec.Class, nil
+	}
+	attrs, err := xray.FormatAttrs(dec.Write.Pairs)
 	if err != nil {
 		return "skipped", err
 	}
-	_, err = p.r.deps.Memory.RememberOnce(ctx, text, title, attrs)
-	if err == nil {
-		return "written", nil
+	if _, err = p.r.deps.Memory.RememberOnce(ctx, dec.Write.Text, dec.Write.Title, attrs); err != nil {
+		return classifyWrite(err), err
 	}
-	return classifyWrite(err), err
+	readBack, err := p.r.deps.Memory.SearchMemory(ctx, dec.Write.Key, "memory_key=reflection:"+dec.Write.Key, 8)
+	if err != nil || !knowledge.Seen(notesFrom(readBack), *dec.Write) {
+		return "uncertain", err
+	}
+	if forgetter, ok := p.r.deps.Memory.(derivedForget); ok {
+		for _, qn := range dec.Write.Forget {
+			if ferr := forgetter.ForgetDerived(ctx, qn, "reflection:"+dec.Write.Key); ferr != nil {
+				p.rec.Trajectory = append(p.rec.Trajectory, "forget retained")
+			}
+		}
+	}
+	return "written", nil
+}
+
+// derivedForget removes one owned reflection note after its successor was read back.
+type derivedForget interface {
+	ForgetDerived(ctx context.Context, qn, memoryKey string) error
 }
 
 func classifyWrite(err error) string {

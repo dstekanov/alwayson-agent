@@ -14,7 +14,7 @@ import (
 
 // GenerateModel is the explicit reflection model. The process does not
 // discover a substitute when this name is rejected.
-const GenerateModel = "gemini-3.8-flash"
+const GenerateModel = "gemini-3-flash-preview"
 
 // TransientError is an HTTP 429, 503, or 504 from one GenerateContent call.
 // The SDK was configured for a single attempt. A second attempt is the

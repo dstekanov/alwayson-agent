@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dstekanov/alwayson-learn/internal/catalog"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
+	"github.com/dstekanov/alwayson-learn/internal/knowledge"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/predict"
+	"github.com/dstekanov/alwayson-learn/internal/rules"
 	"github.com/dstekanov/alwayson-learn/internal/xray"
 )
 
@@ -49,6 +53,15 @@ type Item struct {
 	Missing          bool     `json:"missing,omitempty"`
 	Cycle            bool     `json:"cycle,omitempty"`
 	Source           string   `json:"source,omitempty"`
+	Key              string   `json:"key,omitempty"`
+	Lifecycle        string   `json:"lifecycle,omitempty"`
+	Verification     string   `json:"verification,omitempty"`
+	Cluster          string   `json:"cluster,omitempty"`
+	At               string   `json:"at,omitempty"`
+	Confidence       string   `json:"confidence,omitempty"`
+	Role             string   `json:"role,omitempty"`
+	Generation       int      `json:"generation,omitempty"`
+	ExcerptDropped   bool     `json:"excerpt_dropped,omitempty"`
 }
 
 func (p Projection) response() map[string]any {
@@ -144,15 +157,24 @@ func projectEvents(ws, cluster string, events []observe.EventRecord, service str
 			continue
 		}
 		ok := eligible[ev.UID]
-		out.Items = append(out.Items, Item{
+		excerpt, kept := knowledge.Excerpt(ev.Message, 160)
+		item := Item{
 			Kind:             "event",
+			Role:             knowledge.RoleObservation,
 			Evidence:         nonEmpty(ev.UID),
 			EvidenceEligible: ok,
 			Service:          ev.Service,
 			Reason:           ev.Reason,
 			Object:           ev.InvolvedKind + " " + ev.InvolvedNamespace + "/" + ev.InvolvedName,
 			SeriesCount:      ev.SeriesCount,
-		})
+			Cluster:          ev.Cluster,
+		}
+		if kept {
+			item.UntrustedText = excerpt
+		} else if strings.TrimSpace(ev.Message) != "" {
+			item.ExcerptDropped = true
+		}
+		out.Items = append(out.Items, item)
 		if limit > 0 && len(out.Items) >= limit {
 			break
 		}
@@ -212,43 +234,88 @@ func projectDependencies(ws string, walk catalog.Walk) Projection {
 }
 
 func projectNotes(toolName, ws, cluster, memoryMap string, notes []xray.Note, limit int, allow map[string]bool) Projection {
-	out := Projection{Tool: toolName, Untrusted: true, Workspace: ws, Items: []Item{}}
-	for _, note := range notes {
-		if memoryMap != "" && !strings.HasPrefix(note.QN, memoryMap+"//") {
-			out.RejectedScope++
-			continue
+	view := knowledge.Project(notesFrom(notes), knowledge.Query{
+		Workspace: ws, Cluster: cluster, MemoryMap: memoryMap, OpenEvidence: allow, Limit: limit,
+	})
+	out := Projection{Tool: toolName, Untrusted: true, Workspace: ws, Items: []Item{}, RejectedScope: view.Rejected, Truncated: view.Truncated}
+	for _, item := range view.Items {
+		row := Item{
+			Kind: "memory", MemoryType: item.Kind, Service: item.Service, Key: item.Key,
+			Lifecycle: item.Status, Verification: item.Verification, Cluster: item.Cluster,
+			At: item.At, Confidence: item.Confidence, Role: item.Role, Generation: item.Generation,
+			ExcerptDropped: item.ExcerptDropped, EvidenceEligible: item.EvidenceEligible,
+			Provenance: item.QN,
 		}
-		if note.Attrs["workspace"] != ws {
-			out.RejectedScope++
-			continue
+		if item.Role != knowledge.RoleObservation {
+			row.EvidenceEligible = false
 		}
-		if cluster != "" && note.Attrs["cluster"] != "" && note.Attrs["cluster"] != cluster {
-			out.RejectedScope++
-			continue
+		if !item.ExcerptDropped {
+			row.UntrustedText = item.Statement
+			row.Evidence = append([]string(nil), item.Evidence...)
 		}
-		kind := note.Attrs["type"]
-		if kind == "usage" || strings.HasPrefix(note.Attrs["memory_key"], "usage:") || kind == "prompt" || strings.HasPrefix(note.Attrs["memory_key"], "prompt:") {
-			out.RejectedScope++
-			continue
-		}
-		if kind != "event" && kind != "issue" && kind != "reflection" {
-			out.RejectedScope++
-			continue
-		}
-		if !noteCites(note, allow) {
-			out.RejectedScope++
-			continue
-		}
-		out.Items = append(out.Items, Item{
-			Kind:       "memory",
-			MemoryType: kind,
-			Service:    note.Attrs["about"],
-		})
-		if limit > 0 && len(out.Items) >= limit {
-			break
-		}
+		out.Items = append(out.Items, row)
 	}
 	return boundProjection(out)
+}
+
+func projectPredictions(ws, cluster string, base *predict.Baseline, issues []issue.Issue, now time.Time) Projection {
+	out := Projection{Tool: toolPredictions, Untrusted: true, Workspace: ws, Items: []Item{}}
+	if base == nil {
+		out.Note = "no prediction source is configured"
+		return out
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	for _, rec := range base.List(ws, cluster, now) {
+		item := Item{
+			Kind: "prediction", Service: rec.Service, Reason: rec.Reason, Status: rec.Status,
+			Key: rec.ID, Role: "forecast", Verification: predict.LikelihoodUnknown,
+			Confidence: predict.LikelihoodUnknown, Provenance: rec.Basis, Source: rec.Horizon,
+			Evidence: append([]string(nil), rec.Evidence...), EvidenceEligible: false,
+			At: rec.Expires.UTC().Format(time.RFC3339),
+		}
+		if rec.Status == predict.StatusActive {
+			for _, iss := range issues {
+				if iss.Status == issue.StatusOpen && iss.Workspace == ws && iss.Key.Service == rec.Service && iss.Key.Reason == rec.Reason {
+					item.IssueRef = iss.Ref()
+					item.Status = rec.Status
+					break
+				}
+			}
+		}
+		out.Items = append(out.Items, item)
+	}
+	if len(out.Items) == 0 {
+		out.Note = "no repeated pattern in the window"
+	}
+	return boundProjection(out)
+}
+
+func projectRules(ws string, enabled bool, store *rules.Store) Projection {
+	out := Projection{Tool: toolRules, Untrusted: true, Workspace: ws, Items: []Item{}}
+	if !enabled || store == nil {
+		out.Note = "temporary rules are off"
+		return out
+	}
+	for _, rule := range store.Report(ws) {
+		out.Items = append(out.Items, Item{
+			Kind: "rule", Key: rule.ID, Status: rule.Status, Service: rule.Match.Service,
+			Reason: rule.Match.EventReason, Lifecycle: rule.Action, Source: rule.Source,
+			UntrustedText: rule.Reason, EvidenceEligible: false,
+			At: rule.Expires.UTC().Format(time.RFC3339), SeriesCount: int32(rule.Hits),
+		})
+	}
+	out.Note = "operator rules only; model output cannot add a rule"
+	return boundProjection(out)
+}
+
+func notesFrom(notes []xray.Note) []knowledge.Note {
+	out := make([]knowledge.Note, 0, len(notes))
+	for _, note := range notes {
+		out = append(out, knowledge.Note{QN: note.QN, Text: note.Text, At: note.At, Attrs: note.Attrs})
+	}
+	return out
 }
 
 // evidenceFrom adds structured ids only. Untrusted text is not scanned.

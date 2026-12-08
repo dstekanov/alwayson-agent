@@ -1768,5 +1768,101 @@ A second Failed event is appended while the Decision1 call is in flight, so the 
 - Namespace `alwayson-p18b` remains. The pod `web-0` was deleted after the decision.
 - No commit and no push. QA was not changed. Lab 03 was not deployed.
 
+## Prompt 19 — seven architecture gaps
+
+Date: 2026-12-07. Base commit `3a29805c19f44527dbacbd1dc15d667464a3bd2f`. The work is uncommitted. QA, the reference clone, and the pinned X-Ray source were not modified. kubectl's current context stayed `docker-desktop`. Ports `18085`–`18091`, `18095`–`18097`, `18100`, `18102`, `18110`, `18114`, and `18115` were not written.
+
+`GEMINI_API_KEY` was unset in this shell. No Gemini request was made. Requests 0, tokens 0. The earlier 503 and 504 results stay historical. Voice was not started.
+
+### What changed
+
+- `internal/knowledge` projects a reflection note into a typed row: key, kind, statement excerpt, scope, evidence, verification, lifecycle, generation. Instructions are dropped. `MatchPolicy` admits only an active fact or pattern whose check is `grounded` or `passed`, and the policy item has no statement, blast radius, or starting severity.
+- Derived writes are `add`, `replace`, `expire`, and `reject`. A successor is remembered and read back before `ForgetDerived`. Raw events, usage notes, and prompt notes are not forgotten. A conflicting add is `uncertain`.
+- `internal/analyzer/resolve.go` keeps an exact catalog name when it hits. Owner and `app.kubernetes.io/name` are extra candidates. A hash is not stripped. Two catalog hits with no exact match are `ambiguous`.
+- `internal/rules` is an in-memory gate behind `--reflection-rules`, default off. It matches warning events only, with a bounded TTL, and it does not delete the fact. Model output cannot add a rule.
+- `internal/predict` counts repeated event UIDs. Likelihood is `unknown`. A prediction does not open an issue. `confirmed_by_issue` is set only when an open issue has the same workspace, service, and reason.
+- `--mcp-trusted-https` accepts one exact `https://host:port/path`. The bearer is `MCP_<NAME>_TOKEN`. TLS verification stays on. Loopback HTTP remains the default.
+- The remember-description parser also accepts the v2.12.0 tenant sentence `memory map "mem.<tenant>"`. The configured `--xray-memory-map` must still equal that name.
+- `get_rules` and `get_predictions` are read-only MCP tools, and the UI serves `GET /api/rules` and `GET /api/predictions`.
+
+### Commands
+
+`go test -count=1 ./...` exited 0. `go vet ./...` exited 0. `go test -race -count=1` on the changed packages exited 0. `make build` exited 0 and wrote `bin/alwayson`.
+
+Disposable X-Ray: `bin/xray-v2.12.0 graph serve-snapshots` on `127.0.0.1:18120`, directory `.xray-learn/p19-open`. A second process on `127.0.0.1:18122` used `-store-path .xray-learn/p19-tenant/store.sqlite -tenants p19a,p19b -require-token`.
+
+```bash
+ALWAYSON_XRAY_URL=http://127.0.0.1:18120/mcp ALWAYSON_P19_PHASE=write \
+  go test -tags live -count=1 -run TestLiveDerivedKnowledgeWriteReadAndRetire ./internal/xray/
+```
+
+Exit 0. After `SIGTERM` and a restart on the same directory, `ALWAYSON_P19_PHASE=read` logged `policy key=p19-shop-image kind=pattern verification=passed evidence=[ev-a ev-b] items=3`.
+
+`TestLiveSearchSelectionIsNotExhaustive` logged `usage_key limit=20 selected=105 returned=20` and `limit=100 selected=105 returned=100`. `TestLiveRecallPageCanExceedTheFrame` logged `get_graph_node of a 90000-byte note: ... mcp response exceeds 65536 bytes`. The agent then logged `usage search truncated: selected 106, returned 100` and kept counting in memory.
+
+`TestLiveTenantTokenIsolation` wrote one note on `mem.p19a`. A missing token, a wrong token, and the same token on `/mcp/t/p19b` did not connect. The token values are not in this log.
+
+`TestTrustedHTTPSChecksCertificateTokenAndRedirect` (`go test ./internal/mcp/client`) checked a local TLS server: the trusted CA was accepted, an empty trust pool failed, and a redirect was not followed. The error text did not contain the bearer.
+
+The cluster run used `--context kind-alwayson-learn --namespace p19-learn` and `127.0.0.1:18124`. Deployment `web` produced pod `web-86658cd85d-ljlvx`. The issue was `service=web`, one decision, `fallback=gemini disabled`, and later events appended with no second decision. StatefulSet `web-0` produced pod `web-0-0` and issue `service=web-0`. An active rule `LearnBenign` on service `web` recorded `hits=1` and did not open an issue. After `expires=2026-12-08T00:05:47Z` the same reason opened `iss-4`. `GET /api/predictions` showed `web/Failed` active, likelihood `unknown`, confirmed by the open issue, and `web/LearnBenign` insufficient with one observation and no confirmation.
+
+### Experiment
+
+```bash
+go test -count=1 ./internal/analyzer -run 'TestIngestResolvesADeploymentPodAndDoesNotStripHashes|TestWarningRuleKeepsTheFactAndSkipsTheIssue'
+```
+
+The randomized pod name is not looked up by stripping its hash. With an owner chain to Deployment `shop`, the issue service is `shop`. `web-0` stays `web-0` when the catalog also contains `web`. A matching warning rule stores the fact and skips the issue; clearing the rule lets the next event open one.
+
+### Knowledge check
+
+A restarted process loads policy key `p19-shop-image` with effect `repeat_service_pattern` for service `shop`. Why is that item not enough to open an issue or to choose the severity?
+
+### Limitations
+
+- `--reflection-call-timeout` now defaults to 3 minutes. The pass timeout stays 5 minutes. A running process keeps the timeout it was started with.
+- The first run did not export `GEMINI_API_KEY`. A later run loaded it from `.env` without printing it. `gemini-decision-1` accepted one call: 248 input tokens, 0 output, latency 243 ms, verdict `info`, probability `0.609682094421055`, clamp false, estimate `$0.0000248`. `gemini-3.8-flash` made 4 `generateContent` calls, two passes, each retried once. Every call returned HTTP 504 `Deadline expired before operation could complete.` after about 88 s. Tokens 0, memory written 0, status `failed`. No further retry was started.
+- `search_graph` has no offset. One hundred of 105 notes is not a complete read. The proposed paging change is in `docs/xray-search-limits.md` and was not applied to the pinned source.
+- Deployed abox and the instructor `atecontroller` digest were not inspected. Public tag `v1.0.1` was published `2026-11-20T02:04:40Z`. That is not a running image.
+- The rule store is empty after a process restart. Voice was not exercised.
+
+## Prompt 19B — live learning loop
+
+Date: 2026-12-07. Same checkout, HEAD `3a29805c19f44527dbacbd1dc15d667464a3bd2f`, Prompt 19 edits left uncommitted. No feature change, no abox, no QA, no push, no upstream patch. kubectl's current context stayed `docker-desktop`.
+
+The rebuilt `bin/alwayson` help says `--reflection-call-timeout` default `3m0s` and `--reflection-model` default `gemini-3.8-flash`. Decisions accept only `gemini-decision-1`. `GEMINI_API_KEY` was present in `.env` (length 53) and was loaded into the disposable agent only. The value is not in this log or in `.xray-learn/p19b/agent.log`. The process logged `geminiAuth=apikey`.
+
+### Live path
+
+Isolated X-Ray `127.0.0.1:18134`, directory `.xray-learn/p19b`, memory map `session`. Agent `127.0.0.1:18136`, `--context kind-alwayson-learn --namespace p19b --gemini --reflection --reflection-model=gemini-3.8-flash --reflection-timeout=20m`. The call timeout flag was omitted, so the 3-minute default applied. The 20-minute pass budget only kept the 5-minute default from cutting off the one built-in retry. Namespace `p19b` was created for this run and deleted afterward.
+
+Synthetic Warning `p19b-a`, reason `ImagePullBackOff`, series 3, regarding Pod `web-0`. The note was `Back-off pulling image example.invalid/web:missing. The kubelet reported ImagePullBackOff for pod web-0.` Catalog blast `0.4` opened the issue at starting severity `warning`. That rank is ingest-side.
+
+`gemini-decision-1` scored `iss-1` before any reflection note existed. Method `decisions`, provider model `models/gemini-decision-1`, latency 257 ms, input tokens 266, output tokens 0, verdict `critical`, probability and confidence `0.789848711354904`, clamp false, generation 1, state `applied`. Applied severity `critical` is one rank above the start, which `Clamp` allows. Estimate about `$0.0000266`. This is the no-knowledge control: `memory_written` was still 0.
+
+The issue-change reflection pass then called `gemini-3.8-flash`. The first `generateContent` failed after 3.45 s and was retried once, which is the normal transient retry. The log does not keep that first status code. The retry returned HTTP 504 `Deadline expired before operation could complete.` after 178.2 s. Health `last_error` is that sentence. Turns 0, tool calls 0, tokens 0, requests 2, errors 2, `unknown_usage` 2, `write_state` none, `memory_written` 0, status `failed`, submitted false. Trajectory: `model error`. No further pass was started.
+
+No model proposal was stored. Incident B, the restart read-back, and a live policy payload were not run. Fabricating a `remember` would not be a model result. The deterministic negative cases were re-run instead: `TestProjectionSeparatesKnowledgeAndDropsInstructions`, `TestLifecycleAddReplaceExpireReject`, `TestStaleFreshnessDropsPolicy`, `TestPolicyOmitsStatementBlastAndSeverity`, and `TestPayloadOmitsDerivedNotesBlastAndRecalledProse`. `go test -count=1` on those tests exited 0. They show a foreign workspace, an instruction, a stale row, and a retired row do not become policy, and the decision document has no statement, blast radius, or starting severity. That is fixture proof, not live learning.
+
+The local issue JSON still shows `blast_radius` and `starting_severity` because that record is the agent's own store. `GeminiDecider` does not log the request body. The omission claim for the model document is the unit test above, not a packet capture.
+
+X-Ray search limits were not changed. `docs/xray-search-limits.md` stays the OSS note. No upstream issue or patch.
+
+### Second attempt, fresh map, 5-minute call
+
+The course listeners on `18086`, `18087`, `18110`, and `18114` were left running. Their session maps still fail prompt lookup with `mcp response exceeds 65536 bytes`, so this attempt used a new directory `.xray-learn/p19b2` and did not delete historical notes.
+
+X-Ray `127.0.0.1:18138`. Agent `127.0.0.1:18140`, namespace `p19b2`, same model `gemini-3.8-flash`, explicit `--reflection-call-timeout=5m --reflection-timeout=12m`. The prompt seed wrote and logged `prompt_status=ok`. The product default stayed 3 minutes; only this process used 5.
+
+The same Warning, now named `p19b2-a`, opened `iss-1` for `web-0` at starting severity `warning`. `gemini-decision-1` returned before reflection: latency 263 ms, input tokens 268, output tokens 0, verdict `critical`, probability and confidence `0.7910242432182344`, clamp false. Estimate about `$0.0000268`.
+
+Reflection then made two `generateContent` calls, the normal one retry. They failed after 2.0 s and 0.6 s. Health `last_error`: `transient model error 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.` Turns 0, tool calls 0, tokens 0, requests 2, errors 2, memory written 0, status `failed`. The 5-minute deadline was not reached. No second pass was started.
+
+### Status
+
+Live learning loop: BLOCKED. The first attempt died on HTTP 504 at 178 s inside a 3-minute call. The second attempt, on a fresh map with a 5-minute call, died on HTTP 503 high demand before the deadline. Decision1 succeeded both times. No admissible reflection note was stored, so restart and incident B were not run. Lab 03 Stage 1 planning is not blocked. The live gate still needs one reflection pass that returns an admissible pattern.
+
+The same first turn, sent once with no client deadline, completed on `gemini-3.8-flash` in 323 s and returned `get_issues`, `get_events`, `get_services`, `list_reflection_memory`, and `get_predictions`. The identical request on `gemini-3-flash-preview` completed in 2.8 s and returned `list_reflection_memory`, `get_issues`, and `get_services`. Input tokens were 2016 on both. After that probe the reflection default changed to `gemini-3-flash-preview` in `internal/gemini/generate.go`, `internal/config/config.go`, and `internal/reflection/reflection.go`. Decision1 stays `gemini-decision-1`. A running process keeps the model it was started with. The preview price stays unknown; the 3.8-flash rate is not applied to it by `priceFor`.
+
 
 

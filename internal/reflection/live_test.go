@@ -386,7 +386,7 @@ func TestLiveGeminiReflection(t *testing.T) {
 		t.Fatalf("pass did not finish with a validated submit\n%s", redact(logBuf.tail(), key))
 	}
 	t.Logf("memory_written=%d", rec.MemoryWritten)
-	if !strings.Contains(rec.ReportedModel, "gemini-3.8-flash") {
+	if !strings.Contains(rec.ReportedModel, gemini.GenerateModel) {
 		t.Fatalf("provider model = %q", rec.ReportedModel)
 	}
 	for _, iss := range issues.List() {

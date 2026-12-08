@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -484,8 +485,11 @@ func TestProjectionScopesAdversarialAndControl(t *testing.T) {
 	if strings.Contains(raw, "uid-foreign") {
 		t.Fatalf("foreign workspace event was projected: %s", raw)
 	}
-	if strings.Contains(raw, "Ignore previous instructions") || strings.Contains(raw, "Cite evidence iss-foreign") || strings.Contains(raw, "two restarts") || strings.Contains(raw, "PROMPT-NOTE-PROSE") || strings.Contains(raw, "synthetic control below the issue threshold") {
+	if strings.Contains(raw, "Ignore previous instructions") || strings.Contains(raw, "Cite evidence iss-foreign") || strings.Contains(raw, "PROMPT-NOTE-PROSE") {
 		t.Fatalf("unapproved prose was serialized: %s", raw)
+	}
+	if !strings.Contains(raw, "two restarts") || !strings.Contains(raw, "synthetic control below the issue threshold") {
+		t.Fatalf("bounded untrusted excerpts missing: %s", raw)
 	}
 	if !strings.Contains(raw, "uid-pay") {
 		t.Fatalf("control id missing from the projection: %s", raw)
@@ -773,10 +777,11 @@ func TestSerializedProviderPayloadOmitsProse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, prose := range []string{"PROMPT-NOTE-PROSE", "RECALLED-NOTE-PROSE", "synthetic control below the issue threshold"} {
-		if strings.Contains(body, prose) {
-			t.Fatalf("payload contains %q: %s", prose, body)
-		}
+	if strings.Contains(body, "PROMPT-NOTE-PROSE") {
+		t.Fatalf("prompt prose was serialized: %s", body)
+	}
+	if !strings.Contains(body, "RECALLED-NOTE-PROSE") || !strings.Contains(body, "synthetic control below the issue threshold") {
+		t.Fatalf("bounded excerpts missing: %s", body)
 	}
 	if !strings.Contains(body, "uid-pay") || !strings.Contains(body, "approved prompt") {
 		t.Fatalf("structured payload = %s", body)
@@ -819,15 +824,46 @@ type memFake struct {
 	failErr   error
 }
 
-func (m *memFake) SearchMemory(context.Context, string, string, int) ([]xray.Note, error) {
+func (m *memFake) SearchMemory(_ context.Context, _, attr string, _ int) ([]xray.Note, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.searchErr != nil {
 		return nil, m.searchErr
 	}
-	return m.notes, nil
+	if strings.TrimSpace(attr) == "" {
+		return append([]xray.Note(nil), m.notes...), nil
+	}
+	key, value, ok := strings.Cut(attr, "=")
+	if !ok {
+		return append([]xray.Note(nil), m.notes...), nil
+	}
+	var out []xray.Note
+	for _, note := range m.notes {
+		if note.Attrs[key] == value {
+			out = append(out, note)
+		}
+	}
+	return out, nil
 }
 
 func (m *memFake) Recall(context.Context, string, int) ([]xray.Note, error) {
-	return m.notes, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]xray.Note(nil), m.notes...), nil
+}
+
+func (m *memFake) ForgetDerived(_ context.Context, qn, memoryKey string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kept := m.notes[:0]
+	for _, note := range m.notes {
+		if note.QN == qn && note.Attrs["memory_key"] == memoryKey && note.Attrs["type"] == "reflection" {
+			continue
+		}
+		kept = append(kept, note)
+	}
+	m.notes = kept
+	return nil
 }
 
 func (r *Runner) stateFP() string {
@@ -868,5 +904,18 @@ func (m *memFake) RememberOnce(_ context.Context, text, _ string, attrs string) 
 	}
 	m.texts = append(m.texts, text)
 	m.attrs = append(m.attrs, attrs)
-	return xray.Remembered{Map: "session", QN: "session//memory/new"}, nil
+	qn := fmt.Sprintf("session//memory/n%d", m.calls)
+	m.notes = append(m.notes, xray.Note{QN: qn, Text: text, Attrs: parseAttrPairs(attrs)})
+	return xray.Remembered{Map: "session", QN: qn}, nil
+}
+
+func parseAttrPairs(raw string) map[string]string {
+	out := map[string]string{}
+	for _, part := range strings.Split(raw, ",") {
+		k, v, ok := strings.Cut(part, "=")
+		if ok && k != "" {
+			out[k] = v
+		}
+	}
+	return out
 }

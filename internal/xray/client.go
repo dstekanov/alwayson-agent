@@ -47,8 +47,13 @@ const (
 // readAttempts is the budget for an idempotent read. remember is not in it.
 var readBackoffs = []time.Duration{0, 200 * time.Millisecond, 800 * time.Millisecond}
 
-// memoryMapPattern is the sentence registerRemember puts in the tool description.
-var memoryMapPattern = regexp.MustCompile(`the "([^"]+)" map`)
+// memoryMapPatterns read the map name from the remember tool description.
+// The first sentence is the session notes tool. The second is the tenant
+// shared-memory tool in x-ray v2.12.0. The configured map must still match.
+var memoryMapPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`the "([^"]+)" map`),
+	regexp.MustCompile(`memory map "([^"]+)"`),
+}
 
 // Caller is the Prompt 03 registry. *mcpclient.Manager implements it.
 type Caller interface {
@@ -156,11 +161,13 @@ func (c *Client) discoveryError() error {
 }
 
 func ownedMemoryMap(description string) (string, error) {
-	match := memoryMapPattern.FindStringSubmatch(description)
-	if len(match) != 2 || strings.TrimSpace(match[1]) == "" {
-		return "", errors.New("remember description has no memory map")
+	for _, pattern := range memoryMapPatterns {
+		match := pattern.FindStringSubmatch(description)
+		if len(match) == 2 && strings.TrimSpace(match[1]) != "" {
+			return match[1], nil
+		}
 	}
-	return match[1], nil
+	return "", errors.New("remember description has no memory map")
 }
 
 func toolNames(tools map[string]string) []string {
@@ -594,6 +601,47 @@ func (c *Client) callRaw(ctx context.Context, tool string, args map[string]any) 
 		return nil, err
 	}
 	return decodeResult(res)
+}
+
+// ForgetDerived removes one reflection note after the caller has read back a successor.
+// The node must be type=reflection, carry this memory_key, and live in the memory map.
+func (c *Client) ForgetDerived(ctx context.Context, qn, memoryKey string) error {
+	qn = strings.TrimSpace(qn)
+	memoryKey = strings.TrimSpace(memoryKey)
+	if c == nil {
+		return errors.New("x-ray client is not configured")
+	}
+	if qn == "" || memoryKey == "" || !strings.HasPrefix(memoryKey, "reflection:") {
+		return errors.New("derived forget requires a reflection qn and memory_key")
+	}
+	if c.memory == "" || !strings.HasPrefix(qn, c.memory+"//") {
+		return errors.New("derived forget qn is outside the memory map")
+	}
+	if err := c.Discover(ctx); err != nil {
+		return err
+	}
+	if err := c.WriteAllowed(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	hasForget := c.tools[toolForget] != ""
+	c.mu.Unlock()
+	if !hasForget {
+		return errors.New("x-ray server has no forget tool")
+	}
+	body, err := c.callRaw(ctx, toolGetNode, map[string]any{"qn": qn})
+	if err != nil {
+		return err
+	}
+	note := noteFromFullNode(body)
+	if note.QN == "" {
+		note.QN = qn
+	}
+	if note.QN != qn || note.Attrs["type"] != "reflection" || note.Attrs["memory_key"] != memoryKey {
+		return errors.New("refusing to forget a note that is not this derived key")
+	}
+	_, err = c.callRaw(ctx, toolForget, map[string]any{"qn": qn})
+	return err
 }
 
 // ForgetUsageNote removes one usage note. The node is read first. The call

@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -235,12 +236,12 @@ func TestApprovedStdioHelperListsAndCallsGetVersion(t *testing.T) {
 	for _, tool := range tools {
 		names[tool.Name] = true
 	}
-	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage"} {
+	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage", "get_rules", "get_predictions"} {
 		if !names[name] {
 			t.Fatalf("tools = %+v", tools)
 		}
 	}
-	if len(tools) != 7 {
+	if len(tools) != 9 {
 		t.Fatalf("tools = %+v", tools)
 	}
 	for _, tool := range tools {
@@ -268,6 +269,69 @@ func TestApprovedStdioHelperListsAndCallsGetVersion(t *testing.T) {
 	}
 	if _, err := mgr.CallTool(ctx, "stdio", "get_version", nil); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("call after close = %v", err)
+	}
+}
+
+func TestTrustedHTTPSChecksCertificateTokenAndRedirect(t *testing.T) {
+	const token = "super-secret-token"
+	var saw []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		saw = append(saw, r.Host+r.URL.Path)
+		if r.URL.Path == "/go" {
+			http.Redirect(w, r, "https://example.invalid/mcp", http.StatusFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "missing", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	host := srv.Listener.Addr().String()
+	hostOnly, _, _ := net.SplitHostPort(host)
+	good := endpointClient(2*time.Second, http.Header{"Authorization": []string{"Bearer " + token}}, hostOnly, pool, true)
+	resp, err := good.Get(srv.URL + "/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	missing := endpointClient(2*time.Second, nil, hostOnly, pool, true)
+	resp, err = missing.Get(srv.URL + "/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing token status = %d", resp.StatusCode)
+	}
+	bad := endpointClient(2*time.Second, http.Header{"Authorization": []string{"Bearer " + token}}, hostOnly, x509.NewCertPool(), true)
+	if _, err = bad.Get(srv.URL + "/mcp"); err == nil || strings.Contains(err.Error(), token) {
+		t.Fatalf("bad certificate err = %v", err)
+	}
+	redir := endpointClient(2*time.Second, http.Header{"Authorization": []string{"Bearer " + token}}, hostOnly, pool, true)
+	if _, err = redir.Get(srv.URL + "/go"); err == nil || !strings.Contains(err.Error(), "redirect") || strings.Contains(err.Error(), token) {
+		t.Fatalf("redirect err = %v", err)
+	}
+	for _, hit := range saw {
+		if strings.Contains(hit, "example.invalid") {
+			t.Fatalf("redirect was followed: %v", saw)
+		}
+	}
+	if err := validateEndpoint("https://mem.example:8443/mcp", ""); err == nil {
+		t.Fatal("untrusted remote URL was accepted")
+	}
+	if err := validateEndpoint("https://mem.example:8443/mcp", "https://mem.example:8443/other"); err == nil {
+		t.Fatal("mismatched trusted URL was accepted")
 	}
 }
 

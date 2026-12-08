@@ -7,6 +7,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,11 +57,16 @@ var (
 )
 
 // ServerSpec is one upstream the host asked to dial.
+// TrustedURL, when set, is the only non-loopback URL this spec may use.
+// It must equal URL. RootCAs is an extra trust anchor for that endpoint.
+// A nil pool uses the system roots. Verification is never disabled.
 type ServerSpec struct {
-	Name    string
-	URL     string
-	Command []string
-	Headers http.Header
+	Name       string
+	URL        string
+	Command    []string
+	Headers    http.Header
+	TrustedURL string
+	RootCAs    *x509.CertPool
 }
 
 // StdioCommand is an additional exact command the host may run.
@@ -280,12 +287,13 @@ func (m *Manager) transport(spec ServerSpec) (mcp.Transport, string, error) {
 			TerminateDuration: 2 * time.Second,
 		}, "stdio", nil
 	}
-	if err := validateEndpoint(spec.URL); err != nil {
+	if err := validateEndpoint(spec.URL, spec.TrustedURL); err != nil {
 		return nil, "", err
 	}
+	u, _ := url.Parse(spec.URL)
 	return &mcp.StreamableClientTransport{
 		Endpoint:             spec.URL,
-		HTTPClient:           loopbackClient(m.timeout, spec.Headers),
+		HTTPClient:           endpointClient(m.timeout, spec.Headers, u.Hostname(), spec.RootCAs, spec.TrustedURL != ""),
 		MaxRetries:           -1,
 		DisableStandaloneSSE: true,
 		MaxEventSize:         maxFrameBytes,
@@ -321,18 +329,27 @@ func (m *Manager) stdioCommand(argv []string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func validateEndpoint(raw string) error {
+func validateEndpoint(raw, trusted string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("invalid mcp server URL")
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || !literalLoopback(u.Hostname()) {
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("invalid mcp server URL")
+	}
+	if trusted != "" {
+		if raw != trusted || u.Scheme != "https" || u.Port() == "" {
+			return errors.New("mcp server URL is not the trusted https endpoint")
+		}
+		return nil
+	}
+	if !literalLoopback(u.Hostname()) {
 		return errors.New("invalid mcp server URL")
 	}
 	return nil
 }
 
-func loopbackClient(timeout time.Duration, headers http.Header) *http.Client {
+func endpointClient(timeout time.Duration, headers http.Header, hostname string, roots *x509.CertPool, trusted bool) *http.Client {
 	dialer := &net.Dialer{Timeout: timeout}
 	base, ok := http.DefaultTransport.(*http.Transport)
 	var transport *http.Transport
@@ -344,10 +361,22 @@ func loopbackClient(timeout time.Duration, headers http.Header) *http.Client {
 	transport.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, _, err := net.SplitHostPort(address)
-		if err != nil || !literalLoopback(host) {
+		if err != nil {
+			return nil, errors.New("mcp dial refused")
+		}
+		if trusted {
+			if !strings.EqualFold(host, hostname) {
+				return nil, errors.New("mcp dial refused")
+			}
+		} else if !literalLoopback(host) {
 			return nil, errors.New("mcp dial refused")
 		}
 		return dialer.DialContext(ctx, network, address)
+	}
+	transport.TLSClientConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: hostname,
+		RootCAs:    roots,
 	}
 	transport.ResponseHeaderTimeout = timeout
 	transport.TLSHandshakeTimeout = timeout

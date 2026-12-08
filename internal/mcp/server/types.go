@@ -6,19 +6,25 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/catalog"
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/observe"
+	"github.com/dstekanov/alwayson-learn/internal/predict"
+	"github.com/dstekanov/alwayson-learn/internal/rules"
 	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
 // Sources are the read-only records the MCP tools can show.
 // A nil source makes that tool return an empty list and a note.
 type Sources struct {
-	Issues   IssueSource
-	Events   EventSource
-	Services ServiceSource
-	Catalog  CatalogSource
-	Health   HealthSource
-	Usage    *usage.Tracker
-	Now      func() time.Time
+	Issues      IssueSource
+	Events      EventSource
+	Services    ServiceSource
+	Catalog     CatalogSource
+	Health      HealthSource
+	Usage       *usage.Tracker
+	Rules       *rules.Store
+	Predictions *predict.Baseline
+	Workspace   string
+	Cluster     string
+	Now         func() time.Time
 }
 
 // CatalogSource is the full service graph. A nil source leaves get_services

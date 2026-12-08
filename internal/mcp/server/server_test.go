@@ -107,12 +107,12 @@ func TestGetVersionRoundTripRecordsNegotiatedProtocol(t *testing.T) {
 	for _, tool := range tools {
 		names[tool.Name] = true
 	}
-	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage"} {
+	for _, name := range []string{"get_version", "get_issues", "get_events", "get_services", "get_health", "get_dependencies", "get_usage", "get_rules", "get_predictions"} {
 		if !names[name] {
 			t.Fatalf("tools = %+v", tools)
 		}
 	}
-	if len(tools) != 7 {
+	if len(tools) != 9 {
 		t.Fatalf("tools = %+v", tools)
 	}
 	got, err := mgr.GetVersion(ctx, "local")

@@ -173,17 +173,20 @@ type submission struct {
 }
 
 // memoryOp is one proposed memory update. Evidence accepts the reference
-// string or a list of ids. Replace, expire, and reject are not written:
-// this process does not forget an existing note from a model request.
+// string or a list of ids. add, replace, expire, and reject are applied to
+// derived reflection notes. Raw events are not forgotten. check=evidence_open
+// records that the cited ids were open; it does not prove the statement.
 type memoryOp struct {
-	Op        string `json:"op"`
-	Key       string `json:"key,omitempty"`
-	Target    string `json:"target,omitempty"`
-	Kind      string `json:"kind,omitempty"`
-	Statement string `json:"statement,omitempty"`
-	Evidence  idList `json:"evidence,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-	Service   string `json:"service,omitempty"`
+	Op         string `json:"op"`
+	Key        string `json:"key,omitempty"`
+	Target     string `json:"target,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Statement  string `json:"statement,omitempty"`
+	Evidence   idList `json:"evidence,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	Service    string `json:"service,omitempty"`
+	Check      string `json:"check,omitempty"`
+	Confidence string `json:"confidence,omitempty"`
 }
 
 // HealthRecord is the latest attempt and the last accepted summary.

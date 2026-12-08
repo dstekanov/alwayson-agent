@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dstekanov/alwayson-learn/internal/rules"
 	"github.com/dstekanov/alwayson-learn/internal/usage"
 )
 
@@ -47,8 +48,14 @@ type Config struct {
 	MCPHeaders   []MCPHeader
 	MCPAllow     []MCPToolAllow
 	GitHubOwners []string
-	allowArgs    stringList
-	ownerArgs    stringList
+	// TrustedHTTPS is an exact https://host:port/path opt-in for one named server.
+	TrustedHTTPS []TrustedEndpoint
+	// ReflectionRules applies operator rules at ingest. Default false.
+	ReflectionRules bool
+	allowArgs       stringList
+	ownerArgs       stringList
+	trustedArgs     stringList
+	ruleArgs        stringList
 	// XRayServer is the --mcp-server name that exposes the x-ray tools.
 	// The worker runs only when that name is one of the configured servers.
 	XRayServer string
@@ -135,13 +142,13 @@ func Default() Config {
 		DecisionModel:             "gemini-decision-1",
 		DecisionsSeverity:         true,
 		DecisionTimeout:           20 * time.Second,
-		ReflectionModel:           "gemini-3.8-flash",
+		ReflectionModel:           "gemini-3-flash-preview",
 		ReflectionInterval:        3 * time.Hour,
 		ReflectionCheckInterval:   10 * time.Minute,
 		ReflectionMinEarlyGap:     30 * time.Minute,
 		ReflectionStaleAfter:      6 * time.Hour,
 		ReflectionTimeout:         5 * time.Minute,
-		ReflectionCallTimeout:     2 * time.Minute,
+		ReflectionCallTimeout:     3 * time.Minute,
 		ReflectionStartDelay:      time.Minute,
 		ReflectionPromptKey:       "reflection-system-prompt",
 		ReflectionPromptTTL:       5 * time.Minute,
@@ -187,7 +194,9 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 	fs.IntVar(&c.DedupMaxKeys, "dedup-max-keys", c.DedupMaxKeys,
 		"Maximum dedup keys. 0 uses the default of 10000. At the cap, the least recently updated key is evicted.")
 	fs.Var(&c.serverArgs, "mcp-server",
-		"Upstream MCP server, repeatable. Format name=http://127.0.0.1:port[/path] or name=cmd:<this-binary> mcp-stdio. An empty HTTP path becomes /mcp.")
+		"Upstream MCP server, repeatable. Format name=http://127.0.0.1:port[/path], name=https://127.0.0.1:port/path, or name=cmd:<this-binary> mcp-stdio. A non-loopback server must be https and must match --mcp-trusted-https exactly.")
+	fs.Var(&c.trustedArgs, "mcp-trusted-https",
+		"Exact trusted HTTPS endpoint for one named server, repeatable. Format name=https://host:port/path. TLS verification stays on. The bearer comes from MCP_<NAME>_TOKEN, not from this flag.")
 	fs.Var(&c.headerArgs, "mcp-header",
 		"HTTP header for one named --mcp-server, repeatable. Format name:Key=Value. The value is not logged. Credential header names are rejected.")
 	fs.Var(&c.allowArgs, "mcp-allow-tools",
@@ -225,7 +234,7 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.Reflection, "reflection", c.Reflection,
 		"Run the scheduled reflection loop. Default false. Requires the x-ray pipeline. Does not enable --gemini.")
 	fs.StringVar(&c.ReflectionModel, "reflection-model", c.ReflectionModel,
-		"Model id for reflection GenerateContent calls. Default gemini-3.8-flash. The process does not discover or replace this id.")
+		"Model id for reflection GenerateContent calls. Default gemini-3-flash-preview. The process does not discover or replace this id.")
 	fs.DurationVar(&c.ReflectionInterval, "reflection-interval", c.ReflectionInterval,
 		"Scheduled reflection interval when the workspace needs review. Default 3h. 0 uses the default.")
 	fs.DurationVar(&c.ReflectionCheckInterval, "reflection-check-interval", c.ReflectionCheckInterval,
@@ -237,7 +246,7 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.ReflectionTimeout, "reflection-timeout", c.ReflectionTimeout,
 		"Timeout for one whole reflection pass. Default 5m.")
 	fs.DurationVar(&c.ReflectionCallTimeout, "reflection-call-timeout", c.ReflectionCallTimeout,
-		"Timeout for one reflection model call. Default 2m.")
+		"Timeout for one reflection model call. Default 3m.")
 	fs.DurationVar(&c.ReflectionStartDelay, "reflection-start-delay", c.ReflectionStartDelay,
 		"Delay before the first reflection check. Default 1m.")
 	fs.StringVar(&c.ReflectionPromptKey, "reflection-prompt-key", c.ReflectionPromptKey,
@@ -258,6 +267,10 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 		"How long to batch issue open, close, merge, and severity changes before a reflection pass. Default 45s.")
 	fs.BoolVar(&c.ReflectionCriticalBypass, "reflection-critical-bypass", c.ReflectionCriticalBypass,
 		"A new or raised warning or critical issue bypasses the early gap once. Other issue changes wait. Default true.")
+	fs.BoolVar(&c.ReflectionRules, "reflection-rules", c.ReflectionRules,
+		"Apply operator rules from --reflection-rule to warning ingest. Default false. Critical events, unknown services, and model output are not rules.")
+	fs.Var(&c.ruleArgs, "reflection-rule",
+		"Operator rule, repeatable, used only with --reflection-rules. Format action|ttl|reason|k=v,k=v. action is suppress or downgrade. Keys: namespace, kind, name_prefix, service, event_reason, message, max_hits.")
 	fs.Var(&c.modelLimitArgs, "model-limit",
 		"Repeatable local cap name=rpm:N,rph:N,rpd:N,tpm:N,tph:N,tpd:N,vpd:N,cpd:N. 0 on a field is unlimited. default or * sets the baseline. With no flag the baseline is rpm:20,rph:200,rpd:500,tpm:200000,tph:1000000,tpd:2000000,vpd:30,cpd:0. All-unlimited learning profile: --model-limit=default=rpm:0,rph:0,rpd:0,tpm:0,tph:0,tpd:0,vpd:0,cpd:0.")
 	fs.DurationVar(&c.UsageFlush, "usage-flush", c.UsageFlush,
@@ -444,6 +457,25 @@ func validateAssistantModel(flagName, model string) error {
 	return nil
 }
 
+// OperatorRules parses --reflection-rule for one workspace.
+// The workspace is the one the process is running, not a value from the rule text.
+func (c Config) OperatorRules(workspace string) ([]rules.Rule, []time.Duration, error) {
+	if !c.ReflectionRules {
+		return nil, nil, nil
+	}
+	var parsed []rules.Rule
+	var ttls []time.Duration
+	for _, raw := range c.ruleArgs {
+		rule, ttl, err := rules.ParseOperator(workspace, raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		parsed = append(parsed, rule)
+		ttls = append(ttls, ttl)
+	}
+	return parsed, ttls, nil
+}
+
 func (c *Config) validateReflection() error {
 	for _, item := range []struct {
 		name string
@@ -472,11 +504,14 @@ func (c *Config) validateReflection() error {
 	}
 	c.ReflectionModel = strings.TrimSpace(c.ReflectionModel)
 	if c.ReflectionModel == "" {
-		c.ReflectionModel = "gemini-3.8-flash"
+		c.ReflectionModel = "gemini-3-flash-preview"
 	}
 	c.ReflectionPromptKey = strings.TrimSpace(c.ReflectionPromptKey)
 	if c.ReflectionPromptKey == "" || strings.ContainsAny(c.ReflectionPromptKey, " \t=,") {
 		return fmt.Errorf("invalid --reflection-prompt-key %q", c.ReflectionPromptKey)
+	}
+	if !c.ReflectionRules && len(c.ruleArgs) > 0 {
+		return fmt.Errorf("invalid --reflection-rule (requires --reflection-rules)")
 	}
 	c.ReflectionPromptSeed = strings.TrimSpace(c.ReflectionPromptSeed)
 	if _, _, err := usage.ParseLimits([]string(c.modelLimitArgs)); err != nil {

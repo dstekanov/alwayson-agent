@@ -342,7 +342,9 @@ Stopping the whole learning stack is a separate choice. Order: demo agent, demo 
 | Tenant endpoint | `/mcp/t/<name>` serves map `mem.<name>`. `/mcp/admin` manages tenants. `-store-path` is the SQLite file. `-store=cells` is the Kubernetes MemoryCell store. `-require-token` turns on bearer auth. | Not passed. These are the next Lab 03 capabilities. This upgrade did not migrate notes. |
 | Graph UI | `/ui` on the snapshot server. A browser with `-auth-token-file` signs in at `/login`. The cookie holds a session id. | `/ui` on `18086` and `18087` returned 200 with no token. |
 
-The agent still dials only a loopback X-Ray URL and has no generic bearer path for a remote memory server. That guard was not changed. The abox chart at `den-vasyliev/abox` blob `b29cb3beda905af1594107a5eadd5c197cf3ea29` (`releases/xray.yaml`, chart 2.12.0, `-store=cells -require-token`) was not deployed.
+The abox chart at `den-vasyliev/abox` blob `b29cb3beda905af1594107a5eadd5c197cf3ea29` (`releases/xray.yaml`, chart 2.12.0, `-store=cells -require-token`) was not deployed.
+
+Prompt 19, 2026-12-07, adds an opt-in without changing those listeners. `--mcp-trusted-https=name=https://host:port/path` allows that exact URL for the named server. The bearer is the environment variable `MCP_<NAME>_TOKEN`, not a flag and not an argument. TLS hostname verification stays on. A non-loopback URL without that flag is still rejected, and loopback HTTP remains the default. `--reflection-rules` is off unless set. `--reflection-rule` is ignored unless the bool is set. The format is `action|ttl|reason|k=v,k=v`. A rule matches a warning only. A disposable tenant server on `127.0.0.1:18122` used `-require-token` and `/mcp/t/p19a`; it was not the server on `18086` or `18087`.
 
 The agent UI on `18114` is this repository's process, not the X-Ray graph page.
 

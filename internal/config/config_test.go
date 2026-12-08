@@ -266,7 +266,7 @@ func TestThresholdBounds(t *testing.T) {
 
 func TestReflectionFlagsStayOffAndSeparate(t *testing.T) {
 	cfg := Default()
-	if cfg.Reflection || cfg.ReflectionModel != "gemini-3.8-flash" || cfg.ReflectionInterval != 3*time.Hour || cfg.ReflectionCheckInterval != 10*time.Minute || cfg.ReflectionMinEarlyGap != 30*time.Minute || cfg.ReflectionStaleAfter != 6*time.Hour || cfg.ReflectionTimeout != 5*time.Minute || cfg.ReflectionCallTimeout != 2*time.Minute || cfg.ReflectionStartDelay != time.Minute || cfg.ReflectionPromptKey != "reflection-system-prompt" || cfg.ReflectionPromptSeed != "" || cfg.ReflectionPromptTTL != 5*time.Minute {
+	if cfg.Reflection || cfg.ReflectionModel != "gemini-3-flash-preview" || cfg.ReflectionInterval != 3*time.Hour || cfg.ReflectionCheckInterval != 10*time.Minute || cfg.ReflectionMinEarlyGap != 30*time.Minute || cfg.ReflectionStaleAfter != 6*time.Hour || cfg.ReflectionTimeout != 5*time.Minute || cfg.ReflectionCallTimeout != 3*time.Minute || cfg.ReflectionStartDelay != time.Minute || cfg.ReflectionPromptKey != "reflection-system-prompt" || cfg.ReflectionPromptSeed != "" || cfg.ReflectionPromptTTL != 5*time.Minute {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg.ReflectionMaxRequests != 0 || cfg.ReflectionMaxInputTokens != 0 || cfg.ReflectionMaxOutputTokens != 0 || cfg.ReflectionMaxCost != 0 {
@@ -320,6 +320,52 @@ func TestDecisionFlags(t *testing.T) {
 	bad.DecisionTimeout = -time.Second
 	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "decision-timeout") {
 		t.Fatalf("timeout error = %v", err)
+	}
+}
+
+func TestTrustedHTTPSIsExactAndLoopbackStaysDefault(t *testing.T) {
+	fs := flag.NewFlagSet("alwayson", flag.ContinueOnError)
+	fs.SetOutput(&strings.Builder{})
+	cfg := Default()
+	cfg.AddFlags(fs)
+	err := fs.Parse([]string{
+		"--mcp-server=remote=https://mem.example:8443/mcp",
+		"--mcp-trusted-https=remote=https://mem.example:8443/mcp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.TrustedHTTPS) != 1 || cfg.TrustedHTTPS[0].URL != "https://mem.example:8443/mcp" {
+		t.Fatalf("trusted = %+v", cfg.TrustedHTTPS)
+	}
+	if TokenEnvName("remote") != "MCP_REMOTE_TOKEN" {
+		t.Fatal(TokenEnvName("remote"))
+	}
+	bad := Default()
+	fs = flag.NewFlagSet("alwayson", flag.ContinueOnError)
+	fs.SetOutput(&strings.Builder{})
+	bad.AddFlags(fs)
+	if err := fs.Parse([]string{"--mcp-server=remote=https://mem.example:8443/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("unlisted https host was accepted")
+	}
+	wrong := Default()
+	fs = flag.NewFlagSet("alwayson", flag.ContinueOnError)
+	fs.SetOutput(&strings.Builder{})
+	wrong.AddFlags(fs)
+	if err := fs.Parse([]string{
+		"--mcp-server=remote=https://mem.example:8443/mcp",
+		"--mcp-trusted-https=remote=https://mem.example:8443/other",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wrong.Validate(); err == nil {
+		t.Fatal("path mismatch was accepted")
 	}
 }
 
