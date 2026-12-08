@@ -21,7 +21,7 @@ The lab uses a dedicated Codespace; existing Mac clusters and memory stores are 
    python3 scripts/lab03/codespaces.py preflight
    python3 scripts/lab03/codespaces.py deploy
    ```
-   Execute sequentially; stop on any failure. Deploy refuses non-Codespaces hosts, existing kind nodes, insufficient resources, pre-existing state, source/OCI mismatches and non-create plans. It verifies downloaded tool checksums, compares the OCI release tree against instructor commit b29cb3beda905af1594107a5eadd5c197cf3ea29, and pins the digest in a local copy of Flux configuration. No upstream pushes. The universal devcontainer image and Flux controller manifests still resolve versions at runtime; record actual versions/digests. This harness is not yet live validated.
+   Execute sequentially; stop on any failure. Deploy refuses non-Codespaces hosts, existing kind nodes, pre-existing state, invalid OCI descriptors and non-create plans. It verifies downloaded tool checksums, selects the instructor's latest published semver release (or explicit tag), independently records the bootstrap checkout commit b29cb3beda905af1594107a5eadd5c197cf3ea29, and pins the resolved OCI digest in a local copy of Flux configuration. The release may legitimately lag Git HEAD; resource measurements are advisory, not invented minimums. No upstream pushes. The universal devcontainer image and Flux controller manifests still resolve versions at runtime; record actual versions/digests. This harness is not yet live validated.
 4. If deployment succeeds, in a Codespace terminal:
    ```bash
    python3 scripts/lab03/codespaces.py forward
@@ -35,7 +35,7 @@ The lab uses a dedicated Codespace; existing Mac clusters and memory stores are 
 
 ## Evidence / failure handling
 
-Report unit-test output, preflight summary, verified OCI tag and digest, core readiness, image IDs, health/auth status, and any blocked step. No raw startup logs, kubeconfig, state, or secrets. If deployment fails, preserve .lab03 and the Codespace. Use `python3 scripts/lab03/codespaces.py status` only when the private kubeconfig exists. Do not rerun deploy, delete the cluster, run make down, or apply firewall changes without reviewing the failure. Stop the Codespace when finished to conserve compute; storage remains until deletion. Do not delete a populated Codespace before verified external backup.
+Report unit-test output, preflight summary, verified OCI tag and digest, core readiness, image IDs, health/auth status, and any blocked step. No raw startup logs, kubeconfig, state, or secrets. If deployment fails, preserve .lab03 and the Codespace. Use `python3 scripts/lab03/codespaces.py status` only when the private kubeconfig exists. If the previous run stopped before bootstrap, after all tools were verified and abox cloned, use `deploy --resume-prebootstrap --tag 1.0.1`. Otherwise do not rerun deploy, delete the cluster, run make down, or apply firewall changes without reviewing the failure. Stop the Codespace when finished to conserve compute; storage remains until deletion. Do not delete a populated Codespace before verified external backup.
 
 ## Migration contribution hypothesis
 
