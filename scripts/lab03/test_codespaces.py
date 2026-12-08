@@ -93,6 +93,19 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(lab.Blocked):
                 lab.tree_hashes(root)
 
+    def test_known_bundle_includes_ego_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bootstrap").mkdir()
+            file = root / "bootstrap/flux.tf"
+            file.write_text('ref:\n  tag: "<< inputs.tag >>"\n'
+                            '          path: ./\n          prune: true\n')
+            with patch.object(lab, "SRC", root):
+                lab.configure_bootstrap(lab.EGO_REPAIR_DIGEST)
+            line = next(x for x in file.read_text().splitlines() if "patches: " in x)
+            self.assertEqual(json.loads(line.split("patches: ", 1)[1]), [lab.ego_overlay()])
+            self.assertIn('          prune: true', file.read_text())
+
     def test_configure_bootstrap_only_pinned_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
