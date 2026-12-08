@@ -33,3 +33,7 @@ kubeconfig
 
 # Isolated x-ray lab: model, snapshots, and logs
 .xray-learn/
+
+# Codespaces lab: private deployment state, kubeconfig, binaries and logs
+/.lab03/
+__pycache__/
