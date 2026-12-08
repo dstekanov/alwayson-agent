@@ -30,12 +30,7 @@ def build_patch(resource_set):
                 "Unexpected releases source.")
     # JSON6902 test prevents this override silently applying to a changed
     # upstream version. Target only the named EGO HelmRelease.
-    overlay = {"target": {"group": "helm.toolkit.fluxcd.io", "version": "v2",
-                          "kind": "HelmRelease", "name": "ego", "namespace": "ego"},
-               "patch": json.dumps([
-                   {"op": "test", "path": "/spec/chart/spec/version", "value": OLD},
-                   {"op": "replace", "path": "/spec/chart/spec/version", "value": NEW}
-               ])}
+    overlay = lab.ego_overlay()
     existing = spec.get("patches", [])
     if overlay in existing:
         return []
