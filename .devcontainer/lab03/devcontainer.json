@@ -1,0 +1,15 @@
+{
+  "name": "Lab 03 — abox / X-Ray",
+  "image": "mcr.microsoft.com/devcontainers/universal:2",
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "16gb",
+    "storage": "32gb"
+  },
+  "portsAttributes": {
+    "18150": {
+      "label": "X-Ray MCP (private CLI tunnel)",
+      "onAutoForward": "ignore"
+    }
+  }
+}
