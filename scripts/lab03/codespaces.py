@@ -198,10 +198,29 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
+EGO_REPAIR_DIGEST = "sha256:a9a8f9de27f03243115eaa09dc03ab1a7d1c37b2e0243aa23db5a3fd5c12cea4"
+
+
+def ego_overlay():
+    return {"target": {"group": "helm.toolkit.fluxcd.io", "version": "v2",
+                          "kind": "HelmRelease", "name": "ego", "namespace": "ego"},
+               "patch": json.dumps([
+                   {"op": "test", "path": "/spec/chart/spec/version", "value": "0.8.3"},
+                   {"op": "replace", "path": "/spec/chart/spec/version", "value": "0.10.3"}
+               ])}
+
+
 def configure_bootstrap(digest):
     require(DIGEST.fullmatch(digest), "Invalid OCI digest.")
     path = SRC / "bootstrap" / "flux.tf"
     content = replace_once(path.read_text(), 'tag: "<< inputs.tag >>"', f'digest: "{digest}"')
+    if digest == EGO_REPAIR_DIGEST:
+        # Same scoped overlay validated in the live cluster. Only this known
+        # bundle needs the correction; leave other published bundles alone.
+        anchor = "          path: ./\n          prune: true"
+        content = replace_once(content, anchor,
+                               "          path: ./\n          patches: " +
+                               json.dumps([ego_overlay()]) + "\n          prune: true")
     path.write_text(content)
     # Terraform override merges the resource, preserving the instructor's
     # original node topology and provider configuration.
