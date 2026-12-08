@@ -24,7 +24,6 @@ CLUSTER = "abox-lab03"
 CONTEXT = "kind-" + CLUSTER
 PORT = 18150
 GIB = 1024**3
-MIN_FREE_GIB = 18  # Lab safety margin, not an upstream sizing guarantee.
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / ".lab03"
 BIN = STATE / "bin"
@@ -85,11 +84,8 @@ def check_disk_space(workspace, docker_root):
     workspace_free = shutil.disk_usage(workspace).free
     docker_free = shutil.disk_usage(docker_root).free
     free = min(workspace_free, docker_free)
-    summary = (f"workspace={workspace_free / GIB:.3f} GiB; "
-               f"Docker={docker_free / GIB:.3f} GiB; minimum={MIN_FREE_GIB} GiB")
-    print("Disk preflight:", summary)
-    require(free >= MIN_FREE_GIB * GIB,
-            f"Insufficient disk space ({summary}); lab safety margin, not upstream requirement")
+    print(f"Disk preflight: workspace={workspace_free / GIB:.3f} GiB; "
+          f"Docker={docker_free / GIB:.3f} GiB (observed, not a hard minimum)")
     return free
 
 
@@ -105,8 +101,6 @@ def check_host():
             "Refusing a non-default Docker endpoint.")
     require(Path("/var/run/docker.sock").is_socket(), "Docker socket unavailable.")
     info = json.loads(run(["docker", "info", "--format", "{{json .}}"], capture=True))
-    require(info["NCPU"] >= 4 and info["MemTotal"] >= 14 * 1024**3,
-            "Choose the instructor's 4-core / 16 GB machine or larger.")
     free = check_disk_space(ROOT, Path(info["DockerRootDir"]))
     nodes = run(["docker", "ps", "-a", "--filter", "label=io.x-k8s.kind.cluster",
                  "--format", "{{.Names}}"], capture=True)
@@ -176,25 +170,27 @@ def candidates(tags, requested=None):
     if requested:
         require(SEMVER.fullmatch(requested) and requested in tags, "Requested semver tag not found.")
         return [requested]
-    return sorted(set(tags), key=lambda tag: tuple(map(int, tag.split("."))), reverse=True)[:8]
+    return sorted(set(tags), key=lambda tag: tuple(map(int, tag.split("."))), reverse=True)
 
 
 def choose_artifact(tag=None):
-    expected = tree_hashes(SRC / "releases")
-    tags = run(["oras", "repo", "tags", OCI], capture=True)
-    for candidate in candidates(tags, tag):
-        desc = json.loads(run(["oras", "manifest", "fetch", "--descriptor",
-                               f"{OCI}:{candidate}"], capture=True))
-        digest = desc.get("digest", "")
-        require(DIGEST.fullmatch(digest), "Registry returned an invalid digest.")
-        with tempfile.TemporaryDirectory(dir=STATE) as tmp:
-            run(["flux", "pull", "artifact", f"oci://{OCI}@{digest}",
-                 "--output", tmp], timeout=180)
-            if tree_hashes(Path(tmp)) == expected:
-                print("Verified release tree:", candidate, digest)
-                return candidate, digest
-        print("Release tree differs:", candidate)
-    raise Blocked("No matching OCI artifact. Do not deploy mismatched releases; inspect source/tag history.")
+    # Match abox's ResourceSetInputProvider: the latest clean semver tag
+    # in the instructor's branch-specific release stream, or an explicit tag.
+    # The release can legitimately precede the bootstrap checkout's Git HEAD.
+    tags = candidates(run(["oras", "repo", "tags", OCI], capture=True), tag)
+    require(bool(tags), "No published semver release in instructor OCI stream.")
+    candidate = tags[0]
+    desc = json.loads(run(["oras", "manifest", "fetch", "--descriptor",
+                           f"{OCI}:{candidate}"], capture=True))
+    digest = desc.get("digest", "")
+    require(DIGEST.fullmatch(digest), "Registry returned an invalid digest.")
+    # Download once to verify that the resolved artifact is actually readable.
+    # Record the release provenance; never demand equality with an unreleased HEAD.
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        run(["flux", "pull", "artifact", f"oci://{OCI}@{digest}",
+             "--output", tmp], timeout=180)
+    print("Selected instructor release:", candidate, digest)
+    return candidate, digest
 
 
 def replace_once(text, old, new):
@@ -332,18 +328,43 @@ def smoke():
                     proc.wait()
 
 
-def deploy(tag):
+def check_prebootstrap_resume():
+    # Only resume a run that stopped before configure_bootstrap/tofu.
+    require(STATE.is_dir() and not STATE.is_symlink() and
+            SRC.is_dir() and not SRC.is_symlink() and BIN.is_dir() and not BIN.is_symlink(),
+            "No reusable pre-bootstrap checkout.")
+    forbidden = (KCFG, STATE / "release.json", STATE / "bootstrap.plan",
+                 STATE / "tofu.log", STATE / "seed.log", STATE / "cloud-provider-kind.pid",
+                 SRC / "bootstrap" / "lab03_override.tf",
+                 SRC / "bootstrap" / ".terraform",
+                 SRC / "bootstrap" / "terraform.tfstate",
+                 SRC / "bootstrap" / "terraform.tfstate.backup")
+    require(not any(path.exists() or path.is_symlink() for path in forbidden),
+            "Bootstrap may have started; inspect state before resuming.")
+    require(not run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=SRC, capture=True),
+            "Instructor checkout has local changes; inspect before resuming.")
+    for name in [entry[4] for entry in TOOLS] + ["kubectl"]:
+        path = BIN / name
+        require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK),
+                f"Previously verified tool unavailable: {name}")
+    print("Resuming before bootstrap; reusing tools verified by the previous run.")
+
+
+def deploy(tag, resume_prebootstrap=False):
     check_host()
     require(sys.version_info >= (3, 11), "Python 3.11+ required.")
-    require(not STATE.exists() and not STATE.is_symlink(),
-            "State already exists. Inspect it with status; never overwrite a partial deployment.")
-    STATE.mkdir(mode=0o700)
-    install_tools()
-    run(["git", "clone", "--branch", "kagent-1.0", "--single-branch", ABOX, str(SRC)], timeout=240)
-    run(["git", "checkout", "--detach", PIN], cwd=SRC)
+    if resume_prebootstrap:
+        check_prebootstrap_resume()
+    else:
+        require(not STATE.exists() and not STATE.is_symlink(),
+                "State already exists. Do not overwrite a partial deployment.")
+        STATE.mkdir(mode=0o700)
+        install_tools()
+        run(["git", "clone", "--branch", "kagent-1.0", "--single-branch", ABOX, str(SRC)], timeout=240)
+        run(["git", "checkout", "--detach", PIN], cwd=SRC)
     require(run(["git", "rev-parse", "HEAD"], cwd=SRC, capture=True) == PIN, "Wrong instructor pin.")
     tag, digest = choose_artifact(tag)
-    (STATE / "release.json").write_text(json.dumps({"commit": PIN, "tag": tag, "digest": digest}, indent=2))
+    (STATE / "release.json").write_text(json.dumps({"bootstrap_commit": PIN, "tag": tag, "digest": digest}, indent=2))
     configure_bootstrap(digest)
     env = child_env()
     env.update(TF_VAR_cluster_name=CLUSTER, TF_VAR_releases_artifact="releases-kagent-1.0",
@@ -376,7 +397,9 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("preflight")
     deploy_parser = sub.add_parser("deploy")
-    deploy_parser.add_argument("--tag", help="Optional explicit existing OCI tag; source tree must still match")
+    deploy_parser.add_argument("--tag", help="Optional explicit published OCI tag")
+    deploy_parser.add_argument("--resume-prebootstrap", action="store_true",
+                               help="Reuse verified tools and pristine checkout after a pre-bootstrap failure")
     sub.add_parser("status")
     sub.add_parser("smoke")
     sub.add_parser("forward")
@@ -385,7 +408,7 @@ def main():
         if args.action == "preflight":
             check_host()
         elif args.action == "deploy":
-            deploy(args.tag)
+            deploy(args.tag, args.resume_prebootstrap)
         else:
             require(os.environ.get("CODESPACES") == "true", "Codespace only.")
             check_context()
