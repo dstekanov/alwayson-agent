@@ -1864,5 +1864,141 @@ Live learning loop: BLOCKED. The first attempt died on HTTP 504 at 178 s inside 
 
 The same first turn, sent once with no client deadline, completed on `gemini-3.8-flash` in 323 s and returned `get_issues`, `get_events`, `get_services`, `list_reflection_memory`, and `get_predictions`. The identical request on `gemini-3-flash-preview` completed in 2.8 s and returned `list_reflection_memory`, `get_issues`, and `get_services`. Input tokens were 2016 on both. After that probe the reflection default changed to `gemini-3-flash-preview` in `internal/gemini/generate.go`, `internal/config/config.go`, and `internal/reflection/reflection.go`. Decision1 stays `gemini-decision-1`. A running process keeps the model it was started with. The preview price stays unknown; the 3.8-flash rate is not applied to it by `priceFor`.
 
+## Lab 03 — point shop agent at Codespaces tenant
+
+Date: 2026-12-08. No agent code change. Approved plan only replaced the X-Ray MCP URL and memory map on the Lab 02 shop process.
+
+Previous shop PID 87191 used `http://127.0.0.1:18087/mcp` and default memory map `session`. It was stopped with SIGTERM. New process PID 96858 listens on `127.0.0.1:18114` with:
+
+- `--mcp-server=xray=http://127.0.0.1:18151/mcp/t/lab03-course`
+- `--xray-memory-map=mem.lab03-course`
+- `MCP_XRAY_TOKEN` from `~/.config/alwayson-lab03/agent-token` (length 47; value not logged)
+- Lab 02 remainder unchanged: namespace `shop`, k8s `18097`, github `18096`, catalog `deploy/shop/catalog.json`, `--xray-map=catalog`, `--gemini --reflection`, prompt seeds, start delay `1m`
+
+kubectl current context stayed `docker-desktop`. Learn agent `18110`, local X-Ray `18086`/`18087`, MCP servers, and embedder `18091` were left running.
+
+### Result
+
+First start connected to xray, k8s, and github. Discover reported `memoryMap=mem.lab03-course`. Prompt seed failed with `prompt_status=outage` and `mcp tool call failed: no maps registered` because the tenant store had no maps yet. A single `remember` against the tenant created `mem.lab03-course`. After restart, reflection seed logged `prompt_status=ok`, `wrote=true`, `prompt_seeded=true`; chat seed logged `prompt_status=ok`, `wrote=true`. `/api/issues` total 0. `/api/health` is `unavailable` until the first reflection pass (start delay 1m). Log: `/tmp/alwayson-learn-demo/alwayson-18114-lab03.log`.
+
+### Experiment
+
+```bash
+export MCP_XRAY_TOKEN="$(cat ~/.config/alwayson-lab03/agent-token)"
+# do not print the token
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer ${MCP_XRAY_TOKEN}" \
+  http://127.0.0.1:18151/mcp/t/lab03-course
+# expect 200 or MCP negotiate, not 401
+open http://127.0.0.1:18114/#issues
+```
+
+### Knowledge check
+
+Why did the first start against an empty Lab 03 tenant report `no maps registered` on prompt lookup even though `remember`'s tool description already named `mem.lab03-course`?
+
+### Limitations
+
+- Catalog lookup still uses the local `--catalog-file` / `--xray-map=catalog`. The remote tenant did not receive the shop service graph; only the memory map is remote.
+- One probe note was written to create the empty tenant map before the successful seed restart.
+- In-memory Lab 02 issues from the previous shop process are gone.
+
+## Lab 03 — Remember / Analyze / Forget on remote tenant
+
+Date: 2026-12-08. Shop agent still PID 96858 on `18114`, X-Ray `http://127.0.0.1:18151/mcp/t/lab03-course`, memory `mem.lab03-course`.
+
+### Blocker then fix
+
+First image break after the tenant switch logged `xray lookup failed`: `no snapshot for project "catalog"`. Remote cells store had notes only. A `mental_map` MemoryCell `shop-catalog-map` was applied in the Codespace X-Ray namespace with `subject: catalog`. The first gob (model `nomic-embed-text`, max tokens 2048) was refused. Rebuild with `-embedding-model nomic` and `-embedding-max-input-tokens 0` matched the server fingerprint; after the next 30 s sync, `get_graph_node` for `shop-frontend-0` returned blast `0.30`.
+
+### Remember
+
+Deleted `shop-frontend-0` while the StatefulSet image stayed `example.invalid/shop-frontend:missing`. New Warnings opened `iss-1` at starting `warning`. Facts and issue notes wrote to `mem.lab03-course` (qn prefix `mem.lab03-course//memory/...`). `gemini-decision-1` applied `critical` in 696 ms, probability `0.576`.
+
+### Analyze
+
+Issue-change reflection started at 17:12:04. Tools: `get_issues` 1, `get_events` 3, `get_services` 1, `list_reflection_memory` 0, `get_health`. Model `gemini-3-flash-preview`. Submit valid, `write omitted`, `memory_written` 0, health `stale`. Summary named the missing image. System 1 notes on the remote map were already present from Remember.
+
+### Forget
+
+Experimental probe note `mem.lab03-course//memory/20261208T225929.674Z-lab03-probe.md::20261208T225929.674Z-lab03-probe` existed before forget. MCP `forget` with that qn returned map `mem.lab03-course`. Later `get_graph_node` returned `node not found`. Prompt and issue notes were left in place.
+
+### Experiment
+
+```bash
+kubectl --context kind-alwayson-learn -n shop set image \
+  statefulset/shop-frontend shop-frontend=nginx:1.27-alpine
+kubectl --context kind-alwayson-learn -n shop delete pod shop-frontend-0
+```
+
+### Knowledge check
+
+Why did the remote server refuse the first `catalog.graph.gob.gz` even though node count and dims matched the local Lab 02 map?
+
+## Prompt — log write-omitted reasons
+
+Date: 2026-12-08. Approved scope only: surface why reflection memory ops are omitted. No gate loosening.
+
+### Change
+
+`internal/knowledge/knowledge.go`: `Decision` gained `Reason`. Helper `omitted(reason)` stamps `bad_op`, `bad_kind`, `bad_statement`, `bad_evidence`, `bad_service`, `bad_key`, `bad_confidence`, `missing_target`.
+
+`internal/reflection/apply.go`: `writeOne` returns `(class, reason, err)`. Trajectory lines are `write omitted: <reason>` when reason is set. Statement text is not logged.
+
+Tests: `TestOmitReasons`, lifecycle foreign/injected reason asserts, `TestCrossWorkspaceAndAdversarialEvidence` expects `write omitted: bad_evidence` in trajectory.
+
+### Verify
+
+`go test -count=1 ./internal/knowledge/ ./internal/reflection/ -run 'TestLifecycle|TestOmitReasons|TestCrossWorkspace|TestPartialUncertain|TestProjection'` exited 0. `make build` wrote `bin/alwayson`.
+
+Shop agent restarted as PID 33371 with the same Lab 03 flags. A `LearnOmitReason` Warning plus leftover cluster Warnings opened iss-1…iss-6. Issue-change reflection finished `status=reviewed`, `memory_written=0`. Trajectory:
+
+`write omitted: bad_evidence` (three times)
+
+So the model still proposes memory rows, and the evidence ids are not in the pass allow-list. That was invisible before this change.
+
+### Experiment
+
+```bash
+curl -sS http://127.0.0.1:18114/api/health | python3 -c 'import json,sys; r=(json.load(sys.stdin).get("records") or [{}])[0];
+print(*[t for t in (r.get("trajectory") or []) if t.startswith("write omitted")], sep="\n")'
+```
+
+### Knowledge check
+
+`get_events` returned 8 items and `get_issues` returned 5 in that pass, yet all three memory ops were `bad_evidence`. What must be true of an evidence id for `cleanEvidence` to accept it?
+
+## Prompt — evidence gate diagnostics on bad_evidence
+
+Date: 2026-12-08. Approved scope only: surface proposed vs allowed evidence ids when memory ops omit for `bad_evidence`. No `cleanEvidence` change, no projection or limit change, no statement text in logs.
+
+### Change
+
+`internal/reflection/apply.go`: on omit with reason `bad_evidence`, append `proposed=[...] allowed=[...] missing=[...]` to the trajectory line and emit an info log with the same three lists. Helper `evidenceGate` keeps proposed order (as submitted), sorts allowed, and dedupes missing. Statement text is not logged.
+
+Tests: `TestEvidenceGate`, `TestCrossWorkspaceAndAdversarialEvidence` asserts proposed/missing `uid-foreign` and allowed contains the local issue ref.
+
+### Verify
+
+`go test -count=1 ./internal/reflection/ -run 'TestEvidenceGate|TestCrossWorkspace|TestPartialUncertain|TestProjection'` and `go test -count=1 ./internal/knowledge/ -run 'TestOmitReasons|TestLifecycle'` exited 0. `make build` wrote `bin/alwayson`.
+
+### Experiment (live)
+
+Shop agent restarted as PID 46339 on `18114` (Lab 03 flags; start delay `20s` for this run). Probe Warning `LearnEvidenceGate` on `shop-postgres-0`. Scheduled reflection finished `status=reviewed`, `memory_written=0`.
+
+Trajectory (abbreviated):
+
+- `proposed=[iss-1,iss-2]` / `missing=[iss-1,iss-2]`
+- `proposed=[iss-3]` / `missing=[iss-3]`
+- `allowed` contained qualified refs `3547dcc1683fafb9beb39cdd535c6490/iss-1` … `/iss-4`, `/iss-7`, plus event UIDs — not bare `iss-N`.
+
+So `bad_evidence` here is a citation-form mismatch: the model cited short `iss-N`, while the pass allow-list only has process-qualified `…/iss-N` (and event UIDs). Not proven as ineligible-event citation or as “iss outside get_issues limit” for the cited ids.
+
+kubectl current context stayed `docker-desktop`.
+
+### Knowledge check
+
+If trajectory shows `proposed=[uid-x] allowed=[iss-1,uid-a] missing=[uid-x]`, and `uid-x` appeared in a `get_events` tool response with `evidence_eligible=false`, which side of the gate is wrong — the model citation, or the allow-list construction?
+
 
 

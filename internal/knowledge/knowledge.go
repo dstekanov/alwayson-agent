@@ -133,9 +133,15 @@ type Record struct {
 
 // Decision is the pure result of one op. Class is written, omitted, or uncertain.
 // A nil Write with class written is an idempotent replay.
+// Reason names why an omitted decision was rejected. It is empty on written.
 type Decision struct {
-	Class string
-	Write *Record
+	Class  string
+	Reason string
+	Write  *Record
+}
+
+func omitted(reason string) Decision {
+	return Decision{Class: "omitted", Reason: reason}
 }
 
 // Excerpt returns a bounded single-line excerpt.
@@ -276,7 +282,7 @@ func Decide(notes []Note, op Op, scope Scope) Decision {
 	switch op.Op {
 	case "add", "replace", "expire", "reject":
 	default:
-		return Decision{Class: "omitted"}
+		return omitted("bad_op")
 	}
 	now := scope.Now
 	if now.IsZero() {
@@ -318,28 +324,28 @@ func decideWrite(current map[string]Item, op Op, scope Scope, now time.Time) Dec
 	kind := strings.ToLower(strings.TrimSpace(op.Kind))
 	ttl, ok := kindTTL(kind)
 	if !ok {
-		return Decision{Class: "omitted"}
+		return omitted("bad_kind")
 	}
 	statement := strings.Join(strings.Fields(op.Statement), " ")
 	if statement == "" || instructional(statement) {
-		return Decision{Class: "omitted"}
+		return omitted("bad_statement")
 	}
 	if utf8.RuneCountInString(statement) > 400 {
 		statement = string([]rune(statement)[:400])
 	}
 	evidence, ok := cleanEvidence(op.Evidence, scope.Evidence)
 	if !ok {
-		return Decision{Class: "omitted"}
+		return omitted("bad_evidence")
 	}
 	if op.Service != "" && (scope.Services == nil || !scope.Services[op.Service]) {
-		return Decision{Class: "omitted"}
+		return omitted("bad_service")
 	}
 	key := slug(op.Key)
 	if key == "" {
 		key = slug(kind + "-" + op.Service + "-" + evidence[0])
 	}
 	if key == "" {
-		return Decision{Class: "omitted"}
+		return omitted("bad_key")
 	}
 	target := key
 	if op.Op == "replace" {
@@ -351,12 +357,12 @@ func decideWrite(current map[string]Item, op Op, scope Scope, now time.Time) Dec
 			key = target
 		}
 		if _, ok := current[target]; !ok {
-			return Decision{Class: "omitted"}
+			return omitted("missing_target")
 		}
 	}
 	confidence, confOK := cleanConfidence(op.Confidence)
 	if !confOK {
-		return Decision{Class: "omitted"}
+		return omitted("bad_confidence")
 	}
 	hash := shortHash(statement)
 	if prev, ok := current[key]; ok && op.Op == "add" {
@@ -409,9 +415,12 @@ func decideTerminal(current map[string]Item, op Op, scope Scope, now time.Time) 
 	if key == "" {
 		key = slug(op.Key)
 	}
+	if key == "" {
+		return omitted("bad_key")
+	}
 	prev, ok := current[key]
-	if !ok || key == "" {
-		return Decision{Class: "omitted"}
+	if !ok {
+		return omitted("missing_target")
 	}
 	status := StatusExpired
 	if op.Op == "reject" {
@@ -421,7 +430,7 @@ func decideTerminal(current map[string]Item, op Op, scope Scope, now time.Time) 
 		return Decision{Class: "written"}
 	}
 	if prev.Status != StatusActive {
-		return Decision{Class: "omitted"}
+		return omitted("missing_target")
 	}
 	reason := strings.Join(strings.Fields(op.Reason), " ")
 	if instructional(reason) {

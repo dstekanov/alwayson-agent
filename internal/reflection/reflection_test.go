@@ -528,8 +528,37 @@ func TestCrossWorkspaceAndAdversarialEvidence(t *testing.T) {
 	if err != nil || !rec.Submitted || mem.calls != 0 {
 		t.Fatalf("err=%v submitted=%v calls=%d trajectory=%v", err, rec.Submitted, mem.calls, rec.Trajectory)
 	}
-	if !strings.Contains(strings.Join(rec.Trajectory, " "), "rejected_scope=1") {
+	joined := strings.Join(rec.Trajectory, " ")
+	if !strings.Contains(joined, "rejected_scope=1") {
 		t.Fatalf("trajectory = %v local=%s", rec.Trajectory, local.Issue.Ref())
+	}
+	if !strings.Contains(joined, "write omitted: bad_evidence") {
+		t.Fatalf("missing omit reason in trajectory=%v", rec.Trajectory)
+	}
+	if !strings.Contains(joined, "proposed=[uid-foreign]") || !strings.Contains(joined, "missing=[uid-foreign]") {
+		t.Fatalf("missing evidence gate detail in trajectory=%v", rec.Trajectory)
+	}
+	if !strings.Contains(joined, "allowed=[") || !strings.Contains(joined, local.Issue.Ref()) {
+		t.Fatalf("allowed list missing local issue ref in trajectory=%v", rec.Trajectory)
+	}
+}
+
+func TestEvidenceGate(t *testing.T) {
+	gate := evidenceGate([]string{" uid-foreign ", "uid-local", "uid-foreign", ""}, map[string]bool{
+		"uid-local": true,
+		"iss-1":     true,
+	})
+	if got := strings.Join(gate.Proposed, ","); got != "uid-foreign,uid-local,uid-foreign" {
+		t.Fatalf("proposed = %q", got)
+	}
+	if got := strings.Join(gate.Allowed, ","); got != "iss-1,uid-local" {
+		t.Fatalf("allowed = %q", got)
+	}
+	if got := strings.Join(gate.Missing, ","); got != "uid-foreign" {
+		t.Fatalf("missing = %q", got)
+	}
+	if !strings.Contains(gate.String(), "missing=[uid-foreign]") {
+		t.Fatalf("string = %s", gate)
 	}
 }
 

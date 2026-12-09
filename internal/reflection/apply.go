@@ -3,7 +3,9 @@ package reflection
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"sort"
 	"strings"
 
 	"github.com/dstekanov/alwayson-learn/internal/knowledge"
@@ -35,14 +37,27 @@ func (p *passRun) applyMemory(ctx context.Context, sub submission, evidence, ser
 			rec.Trajectory = append(rec.Trajectory, "write not_attempted")
 			continue
 		}
-		class, err := p.writeOne(ctx, op, evidence, services)
+		class, reason, err := p.writeOne(ctx, op, evidence, services)
 		switch class {
 		case "written":
 			rec.MemoryWritten++
 			rec.Trajectory = append(rec.Trajectory, "write written")
 		case "omitted":
 			rec.MemorySkipped++
-			rec.Trajectory = append(rec.Trajectory, "write omitted")
+			line := "write omitted"
+			if reason != "" {
+				line = "write omitted: " + reason
+			}
+			if reason == "bad_evidence" {
+				gate := evidenceGate(op.Evidence, evidence)
+				line += " " + gate.String()
+				p.r.log.Info().
+					Strs("proposed", gate.Proposed).
+					Strs("allowed", gate.Allowed).
+					Strs("missing", gate.Missing).
+					Msg("reflection memory omitted: bad_evidence")
+			}
+			rec.Trajectory = append(rec.Trajectory, line)
 		case "skipped":
 			rec.MemorySkipped++
 			rec.Trajectory = append(rec.Trajectory, "write skipped")
@@ -75,10 +90,10 @@ func (p *passRun) applyMemory(ctx context.Context, sub submission, evidence, ser
 	}
 }
 
-func (p *passRun) writeOne(ctx context.Context, op memoryOp, evidence, services map[string]bool) (string, error) {
+func (p *passRun) writeOne(ctx context.Context, op memoryOp, evidence, services map[string]bool) (string, string, error) {
 	notes, err := p.r.deps.Memory.SearchMemory(ctx, "reflection", "type=reflection", 8)
 	if err != nil {
-		return "uncertain", err
+		return "uncertain", "", err
 	}
 	dec := knowledge.Decide(notesFrom(notes), knowledge.Op{
 		Op: op.Op, Key: op.Key, Target: op.Target, Kind: op.Kind, Statement: op.Statement,
@@ -89,18 +104,18 @@ func (p *passRun) writeOne(ctx context.Context, op memoryOp, evidence, services 
 		Evidence: evidence, Services: services, Now: p.r.cfg.Now(),
 	})
 	if dec.Class != "written" || dec.Write == nil {
-		return dec.Class, nil
+		return dec.Class, dec.Reason, nil
 	}
 	attrs, err := xray.FormatAttrs(dec.Write.Pairs)
 	if err != nil {
-		return "skipped", err
+		return "skipped", "", err
 	}
 	if _, err = p.r.deps.Memory.RememberOnce(ctx, dec.Write.Text, dec.Write.Title, attrs); err != nil {
-		return classifyWrite(err), err
+		return classifyWrite(err), "", err
 	}
 	readBack, err := p.r.deps.Memory.SearchMemory(ctx, dec.Write.Key, "memory_key=reflection:"+dec.Write.Key, 8)
 	if err != nil || !knowledge.Seen(notesFrom(readBack), *dec.Write) {
-		return "uncertain", err
+		return "uncertain", "", err
 	}
 	if forgetter, ok := p.r.deps.Memory.(derivedForget); ok {
 		for _, qn := range dec.Write.Forget {
@@ -109,7 +124,7 @@ func (p *passRun) writeOne(ctx context.Context, op memoryOp, evidence, services 
 			}
 		}
 	}
-	return "written", nil
+	return "written", "", nil
 }
 
 // derivedForget removes one owned reflection note after its successor was read back.
@@ -150,4 +165,45 @@ func safeAttr(value string) string {
 		return ""
 	}
 	return value
+}
+
+// evidenceGate compares model-proposed evidence ids to the pass allow-list.
+// Statement text is never included. Used only for bad_evidence diagnostics.
+type evidenceGateView struct {
+	Proposed []string
+	Allowed  []string
+	Missing  []string
+}
+
+func evidenceGate(proposed []string, allow map[string]bool) evidenceGateView {
+	allowed := make([]string, 0, len(allow))
+	for id, ok := range allow {
+		if ok && id != "" {
+			allowed = append(allowed, id)
+		}
+	}
+	sort.Strings(allowed)
+
+	prop := make([]string, 0, len(proposed))
+	missing := make([]string, 0, len(proposed))
+	seenMiss := map[string]bool{}
+	for _, id := range proposed {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		prop = append(prop, id)
+		if !allow[id] && !seenMiss[id] {
+			missing = append(missing, id)
+			seenMiss[id] = true
+		}
+	}
+	return evidenceGateView{Proposed: prop, Allowed: allowed, Missing: missing}
+}
+
+func (v evidenceGateView) String() string {
+	return fmt.Sprintf("proposed=[%s] allowed=[%s] missing=[%s]",
+		strings.Join(v.Proposed, ","),
+		strings.Join(v.Allowed, ","),
+		strings.Join(v.Missing, ","))
 }
