@@ -54,12 +54,26 @@ These are operator-reported live observations, not independently rerun in the re
 
 A subsequent experiment (operator report, December 8) added diagnostic reason codes to the agent's knowledge decision and reflection trajectory. Unit tests reportedly passed. After restarting the agent, a live reflection proposed three memory operations; all three returned `write omitted: bad_evidence`. This identifies evidence validation as the rejecting gate, rather than a remote X-Ray storage failure. The evidence validator remains fail-closed. Evidence-ineligible events appearing in the tool projection and references not returned within the issue result page are candidate explanations, not confirmed causes. The rejected identifiers and exact projection have not been independently inspected. A prompt/projection alignment fix and successful System 2 memory write are not yet demonstrated. This diagnostic follow-up is not an additional assignment acceptance requirement.
 
+## Controlled citation experiment: cite-exp-1
+
+The diagnostic run at [1ade4f3](https://github.com/dstekanov/alwayson-agent/commit/1ade4f381bf83dedaefb225f6e983687a9d401f8) confirmed that the model submitted short `iss-N` references instead of the process-qualified issue references already present in the pass allow-list. Event eligibility and issue pagination were not the cause for these rejected IDs.
+
+The follow-up [d631b5b](https://github.com/dstekanov/alwayson-agent/commit/d631b5b40db953b66eae4676372e1cbf6159d9b2) changed only the reflection prompt and documented the experiment. The previous prompt was preserved. New prompt `cite-exp-1` was stored and read back; the superseded note was removed. Restart loaded the new version and seed did not overwrite it. The operator reported a live reflection with `memory_written=3`, `memory_skipped=0`, `memory_failed=0`; all three active notes were read back on `mem.lab03-course` with process-qualified evidence. Evidence validation, projection, eligibility and pagination remained unchanged.
+
+| Note key | Kind | Evidence |
+|---|---|---|
+| shop-backend-image-pull-fail | fact | qualified iss-2 |
+| invalid-registry-pattern | pattern | qualified iss-6, iss-1 |
+| shop-frontend-readiness-fail | fact | qualified iss-4 |
+
+This is one successful comparable pass, not a randomized or identical-input benchmark. Tool trajectory included a `recall_memory` error, and no independent semantic verification of the two fact claims or subsequent use of these new notes was demonstrated. Correct citation and successful storage do not by themselves prove factual correctness or durable learning across future incidents. No QA Agent changes. No further experiment is required to submit Lab 03.
+
 ## Lessons
 
 - A tenant grant and a registered graph are distinct. First-write initialization can block a prompt loader that correctly refuses writes after a failed lookup. See [Always-on prompt loader](../internal/prompt/prompt.go).
 - A built catalog and writable notes are distinct assets. A fresh server does not automatically contain the local catalog.
 - Embedding compatibility is more than dimension count. X-Ray v2.12.0 [checkFingerprint](https://github.com/triageagent-dev/x-ray/blob/v2.12.0/internal/codegraph/engine/registry.go#L124-L143) rejects a mismatch in dimensions, maximum input characters or maximum input tokens; model-label difference only warns. The accepted catalog used model label nomic and MaxInputTokens=0; the exact original rejected header was not supplied.
-- Remember, analysis and durable learning must be reported separately. No new reflection write was verified.
+- Remember, analysis and durable learning must be reported separately. The initial reflection wrote no notes; the subsequent cite-exp-1 pass wrote and read back three. Reuse in a later incident and semantic correctness remain separate questions.
 - Further X-Ray typed-memory, retrieval and populated-store portability research is a separate learning stream, not an extra Lab 03 acceptance gate.
 
 ## References
