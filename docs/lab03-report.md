@@ -50,6 +50,10 @@ The scoped bearer token is supplied through `MCP_XRAY_TOKEN`. Credentials are no
 
 These are operator-reported live observations, not independently rerun in the report author's environment. Synthetic workload restoration has not yet been confirmed in the supplied evidence.
 
+## Reflection write-gate follow-up
+
+A subsequent experiment (operator report, December 8) added diagnostic reason codes to the agent's knowledge decision and reflection trajectory. Unit tests reportedly passed. After restarting the agent, a live reflection proposed three memory operations; all three returned `write omitted: bad_evidence`. This identifies evidence validation as the rejecting gate, rather than a remote X-Ray storage failure. The evidence validator remains fail-closed. Evidence-ineligible events appearing in the tool projection and references not returned within the issue result page are candidate explanations, not confirmed causes. The rejected identifiers and exact projection have not been independently inspected. A prompt/projection alignment fix and successful System 2 memory write are not yet demonstrated. This diagnostic follow-up is not an additional assignment acceptance requirement.
+
 ## Lessons
 
 - A tenant grant and a registered graph are distinct. First-write initialization can block a prompt loader that correctly refuses writes after a failed lookup. See [Always-on prompt loader](../internal/prompt/prompt.go).
