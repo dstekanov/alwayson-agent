@@ -4,6 +4,10 @@
 Base: Lab 03 accepted branch at 38d2e53861999ea79a2d7eaf5d4aee4c0e582afb.  
 New branch: lab04/ax. Existing Lab 03 cluster and memory remain untouched.
 
+## Lecture alignment update — 2026-12-09
+
+See [revised architecture decisions](lab04/architecture-decisions.md). This runbook documents P0 only: host process and in-memory fixed-command scheduler are diagnostic prototypes, not the final in-cluster deployment or delegated actor/booking/delivery acceptance. Prioritize P1 before claiming MAX. Lab 03 remains submitted and untouched.
+
 ## Evidence and limitations
 
 | Assignment | Status |
@@ -93,7 +97,7 @@ The sample applies the pinned AX Task runner image from google/ax v0.4.0-rc.2, r
 
 ## 4. MAX
 
-The run script explicitly enables ALWAYSON_LAB04_AX=1. Our existing chat stays read-only for the model. In the verified chat UI send the exact user command:
+Enable the P0 prototype explicitly with ALWAYSON_LAB04_AX=1 bash scripts/lab04/run.sh agent. The default launch no longer enables it. Our existing chat stays read-only for the model. In the verified chat UI send the exact user command:
 ```
 cluster report in 5 min
 ```
