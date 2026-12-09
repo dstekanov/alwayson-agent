@@ -53,7 +53,8 @@ case "${1:-}" in
     [[ "$LAB04_XRAY_TENANT" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 1
     curl -fsS http://127.0.0.1:18150/healthz >/dev/null
     make build
-    export ALWAYSON_LAB04_AX=1
+    # P0 is diagnostic only. Opt in explicitly; ordinary startup remains read-only.
+    export ALWAYSON_LAB04_AX="${ALWAYSON_LAB04_AX:-0}"
     exec bin/alwayson --context "$ctx" --workspace lab04-abox \
       --mcp-listen=127.0.0.1:18114 \
       --mcp-server="xray=http://127.0.0.1:18150/mcp/t/$LAB04_XRAY_TENANT" \
