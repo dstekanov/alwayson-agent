@@ -29,6 +29,7 @@ import (
 	"github.com/dstekanov/alwayson-learn/internal/issue"
 	"github.com/dstekanov/alwayson-learn/internal/knowledge"
 	"github.com/dstekanov/alwayson-learn/internal/kube"
+	"github.com/dstekanov/alwayson-learn/internal/lab04"
 	"github.com/dstekanov/alwayson-learn/internal/logger"
 	mcpclient "github.com/dstekanov/alwayson-learn/internal/mcp/client"
 	"github.com/dstekanov/alwayson-learn/internal/mcp/route"
@@ -59,7 +60,8 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stderr, dialCluster))
 }
 
-// runStdio is the only child process this binary is allowed to spawn.
+// runStdio is the only stdio MCP child process this binary is allowed to spawn.
+// The explicitly enabled Lab 04 scheduler may additionally invoke AX and kubectl.
 // It serves get_version on stdin and stdout and does not open Kubernetes or a port.
 func runStdio(stderr io.Writer) int {
 	log, err := logger.NewWithWriter("info", "json", stderr)
@@ -436,6 +438,14 @@ func prepareSurface(ctx context.Context, cfg config.Config, log zerolog.Logger, 
 		}
 		if cfg.Chat && gen != nil && loader != nil {
 			engine = &chat.Engine{Model: gen, Name: cfg.ChatModel, Tools: chatTools, Prompts: loader, Usage: meter, Log: log}
+			if os.Getenv("ALWAYSON_LAB04_AX") == "1" {
+				if scheduler, err := lab04.New(ctx, kubeContext, cfg.Kubeconfig); err != nil {
+					log.Warn().Err(err).Msg("Lab 04 scheduler disabled")
+				} else {
+					engine.OperatorCommand = scheduler.Command
+					log.Info().Msg("Lab 04 operator scheduler enabled")
+				}
+			}
 		}
 		if cfg.Voice && gen != nil && engine != nil {
 			modelName := cfg.VoiceModel
