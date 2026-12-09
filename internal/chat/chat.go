@@ -73,6 +73,8 @@ type Engine struct {
 	MaxCalls int
 	Usage    *usage.Tracker
 	Log      zerolog.Logger
+	// OperatorCommand is an explicit, opt-in local command; never exposed to the model.
+	OperatorCommand func(string) (string, bool)
 }
 
 // Instructions returns the verified prompt plus the compiled read-only contract.
@@ -108,6 +110,17 @@ func (e *Engine) Run(ctx context.Context, messages []Message, emit func(Event) e
 		}
 		e.Log.Warn().Str("component", "chat").Str("prompt_status", status).Msg("chat prompt was not verified")
 		return emit(Event{Type: "error", Text: "chat prompt is " + status})
+	}
+	if e.OperatorCommand != nil && len(messages) > 0 {
+		last := messages[len(messages)-1]
+		if last.Role == "user" {
+			if result, handled := e.OperatorCommand(last.Text); handled {
+				if err := emit(Event{Type: "text", Text: result}); err != nil {
+					return err
+				}
+				return emit(Event{Type: "done"})
+			}
+		}
 	}
 	turns := history(messages)
 	if len(turns) == 0 {
