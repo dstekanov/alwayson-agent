@@ -2000,5 +2000,55 @@ kubectl current context stayed `docker-desktop`.
 
 If trajectory shows `proposed=[uid-x] allowed=[iss-1,uid-a] missing=[uid-x]`, and `uid-x` appeared in a `get_events` tool response with `evidence_eligible=false`, which side of the gate is wrong — the model citation, or the allow-list construction?
 
+## Experiment — reflection evidence citation prompt (`cite-exp-1`)
+
+Date: 2026-12-08. Baseline commit `1ade4f3`. Scope: prompt text and controlled remote prompt replace only. No `cleanEvidence`, projection, pagination, or eligibility changes. QA Agent untouched.
+
+### Prompt change
+
+`docs/reflection-system-prompt.md` gained `version: cite-exp-1` and explicit evidence rules: copy ids verbatim from successful tool responses; use complete `issue_ref` with process prefix; never shorten to `iss-N`; cite events only when `evidence_eligible` is true; do not invent ids.
+
+Previous remote body preserved at `docs/reflection-system-prompt.preserved-lab03-pre-cite.md` (hash `2b221542…`, no version line).
+
+### Remote lifecycle
+
+1. `remember` new note on `mem.lab03-course` (`ttl=never`, `memory_key=prompt:reflection-system-prompt`, `prompt_version=cite-exp-1`, hash `ac26d1f52a4dd509cac92bf267d3a6e0ff51915eb3e78cb2c5ea3b193cc2ff65`).
+2. `forget` superseded note `…20261208T225937.496Z-system-prompt-reflection-system-prompt…` after remember succeeded.
+3. Read-back of the new qn matched the local file text and hash. Old qn returned `node not found`.
+
+Shop agent restarted as PID 54599. Seed skipped write (`wrote=false`) and loaded `prompt_status=ok`, `prompt_version=cite-exp-1`, same hash and new source qn.
+
+### Live reflection
+
+Probe Warning `LearnCiteExp` on `shop-postgres-0`. Scheduled pass finished `status=reviewed`, `write_state=ok`.
+
+| Metric | Result |
+| --- | --- |
+| `memory_written` | 3 |
+| `memory_skipped` | 0 |
+| `memory_failed` | 0 |
+| omit / rejection reasons | none (`write written` ×3) |
+| proposed / allowed / missing | not emitted (no `bad_evidence`) |
+
+Trajectory tools included `get_issues` (5 then 7), `get_events` (5 then 8), `get_services`, `list_reflection_memory`, `recall_memory` (error). Model `gemini-3-flash-preview`.
+
+### Remote memory verification
+
+Three `type=reflection` notes on `mem.lab03-course`, all `status=active`, evidence fully qualified (no bare `iss-N`):
+
+- `reflection:shop-backend-image-pull-fail` (fact) — `…/iss-2`
+- `reflection:invalid-registry-pattern` (pattern) — `…/iss-6 …/iss-1`
+- `reflection:shop-frontend-readiness-fail` (fact) — `…/iss-4`
+
+### Conclusion
+
+Explicit citation instructions resolved the observed short-`iss-N` `bad_evidence` omissions in this comparable run. Gate unchanged.
+
+kubectl current context stayed `docker-desktop`.
+
+### Knowledge check
+
+Why can `--reflection-prompt-seed` alone not update an already-stored prompt note, and what order of `remember` / `forget` preserves the “forget only after new remember succeeds” rule?
+
 
 

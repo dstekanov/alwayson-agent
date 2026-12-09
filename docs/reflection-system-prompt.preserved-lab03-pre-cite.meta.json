@@ -1,0 +1,14 @@
+{
+  "qn": "mem.lab03-course//memory/20261208T225937.496Z-system-prompt-reflection-system-prompt.md::20261208T225937.496Z-system-prompt-reflection-system-prompt",
+  "attrs": {
+    "at": "2026-12-08T22:59:37.496Z",
+    "memory_key": "prompt:reflection-system-prompt",
+    "prompt_hash": "2b2215424f0d57f968ea27f98c2265174bb32a2ecc504dfc13b344a6fe9c4428",
+    "source": "seed",
+    "title": "system prompt reflection-system-prompt",
+    "type": "prompt",
+    "workspace": "global"
+  },
+  "text_len": 2534,
+  "prompt_hash": "2b2215424f0d57f968ea27f98c2265174bb32a2ecc504dfc13b344a6fe9c4428"
+}
