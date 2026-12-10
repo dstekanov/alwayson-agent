@@ -324,7 +324,8 @@ func axCmd(ctx context.Context, ax, cluster, kubeconfig string, args ...string) 
 }
 
 func axSSH(ctx context.Context, ax, cluster, kubeconfig, task, remote string) (string, error) {
-	cmd := axCmd(ctx, ax, cluster, kubeconfig, "ssh", "task", task, "--", "sh", "-c", remote)
+	// ax ssh <task-name> [-- command...] — not "ssh task <name>".
+	cmd := axCmd(ctx, ax, cluster, kubeconfig, "ssh", task, "--", "sh", "-c", remote)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
