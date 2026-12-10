@@ -1,4 +1,7 @@
 # Based on google/ax v0.4.0-rc.2 examples/simple.yaml (Apache-2.0).
+# Task image is a public digest-pinned Python 3.12 slim. AX injects the runner
+# from AX_RUNNER_VOLUME_IMAGE (configured by abox on ax-server), so the GCR
+# ax-task-runner image is not required in spec.profile.image.
 apiVersion: ax.io/v1alpha1
 kind: Task
 metadata:
@@ -6,6 +9,6 @@ metadata:
   atespace: default
 spec:
   profile:
-    image: "gcr.io/ax-substrate/ate-images/ax-task-runner@sha256:3a0dea6ad8b55278685db58aca6e37dc4ba04056831d45bef3aaeafdca43cac6"
+    image: "docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217"
   commands: ["sh", "-c", "sleep 600"]
   debug: true
