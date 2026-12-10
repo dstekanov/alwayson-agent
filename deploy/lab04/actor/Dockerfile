@@ -1,7 +1,8 @@
-# Lab 04 Prompt 03A actor image.
-# Base: verified public python:3.12-slim (linux/amd64 digest).
-# AX mounts AX_RUNNER_VOLUME_IMAGE at /opt/ax; this image only needs the
-# report script plus a pinned kubernetes-mcp-server binary.
+# Optional baked actor image for registries ATE can pull.
+# Live Prompt 03A proof uses public python:3.12-slim@digest instead: ATE's
+# image cache cannot pull a kind-local tag from Docker Hub. Prefer
+# scripts/lab04/apply-actor-report.sh (in-sandbox pinned MCP download).
+# AX mounts AX_RUNNER_VOLUME_IMAGE at /opt/ax when the Task runs.
 
 FROM quay.io/containers/kubernetes_mcp_server:v0.1.3@sha256:6347155616c49c78512114500688b50d275ddde7597b6a38cefe6f40a8c42c16 AS k8smcp
 
