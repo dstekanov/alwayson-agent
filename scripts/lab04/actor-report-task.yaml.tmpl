@@ -1,0 +1,43 @@
+# Prompt 03A: AX Task whose actor collects a live K8s MCP report.
+# IMAGE_PLACEHOLDER, TASK_NAME_PLACEHOLDER, token/CA substituted at apply time
+# (secrets never committed). Gateway tlsPassthrough is required so the actor
+# can reach the API server; there is no ServiceAccount mount in the sandbox.
+apiVersion: ax.io/v1alpha1
+kind: Gateway
+metadata:
+  name: TASK_NAME_PLACEHOLDER
+  atespace: default
+spec:
+  egress:
+    - tlsPassthrough:
+        hostnames: [kubernetes.default.svc.cluster.local]
+        ports: {numbers: [443]}
+---
+apiVersion: ax.io/v1alpha1
+kind: Task
+metadata:
+  name: TASK_NAME_PLACEHOLDER
+  atespace: default
+spec:
+  profile:
+    image: "IMAGE_PLACEHOLDER"
+    resources:
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
+  gateway: {name: TASK_NAME_PLACEHOLDER}
+  commands: ["python3", "/opt/lab04/actor_report.py"]
+  env:
+    - name: KUBE_TOKEN
+      value: "KUBE_TOKEN_PLACEHOLDER"
+    - name: KUBE_CA_DATA
+      value: "KUBE_CA_DATA_PLACEHOLDER"
+    - name: KUBE_SERVER
+      value: "https://kubernetes.default.svc.cluster.local"
+    - name: LAB04_REPORT_NAMESPACE
+      value: "lab04-alwayson"
+    - name: LAB04_ACTOR_SLEEP
+      value: "600"
+    - name: SSL_CERT_FILE
+      value: "/run/ate/egress-trust-bundle/trust-bundle.pem"
+  debug: true
