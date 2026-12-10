@@ -1,8 +1,14 @@
 # kubernetes-mcp-server (v0.1.3): read-only tools only.
+# Empty port keeps stdio transport (HTTP only when --config - reads stdin).
 # Cluster access is enforced by the Pod ServiceAccount RBAC and by
 # --mcp-allow-tools on alwayson. read_only is a guardrail, not the boundary.
+port = ""
+log_file = "stderr"
+kubeconfig = "/etc/alwayson/kube/kubeconfig"
+cluster_provider_strategy = "kubeconfig"
 read_only = true
 toolsets = ["core"]
+enabled_tools = ["namespaces_list", "pods_list_in_namespace", "events_list"]
 
 [[denied_resources]]
 group = ""

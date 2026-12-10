@@ -21,6 +21,7 @@ var (
 		"/usr/local/bin/github-mcp-server",
 		"stdio",
 		"--read-only",
+		"--tools=get_file_contents,get_latest_release,list_releases",
 	}
 )
 

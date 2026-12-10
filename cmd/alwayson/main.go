@@ -750,7 +750,7 @@ func lab04StdioAllow(cfg config.Config) []mcpclient.StdioCommand {
 func lab04K8sEnv() []string {
 	env := []string{
 		"HOME=/tmp",
-		"KUBECONFIG=/etc/alwayson/kubeconfig",
+		"KUBECONFIG=/etc/alwayson/kube/kubeconfig",
 	}
 	if v := strings.TrimSpace(os.Getenv("SSL_CERT_FILE")); v != "" {
 		env = append(env, "SSL_CERT_FILE="+v)

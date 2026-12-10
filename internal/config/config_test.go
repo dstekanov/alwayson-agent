@@ -2,6 +2,7 @@ package config
 
 import (
 	"flag"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -383,7 +384,7 @@ func TestRejectNegativeResync(t *testing.T) {
 
 func TestLab04PodMCPStdioCommands(t *testing.T) {
 	k8sFlag := "--mcp-server=k8s=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml"
-	ghFlag := "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only"
+	ghFlag := "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only --tools=get_file_contents,get_latest_release,list_releases"
 
 	fs := flag.NewFlagSet("alwayson", flag.ContinueOnError)
 	cfg := Default()
@@ -413,8 +414,9 @@ func TestLab04PodMCPStdioCommands(t *testing.T) {
 	if got := cfg.MCPServers[0].Command; len(got) != 3 || got[0] != Lab04K8sCommand()[0] {
 		t.Fatalf("k8s command = %#v", got)
 	}
-	if got := cfg.MCPServers[1].Command; len(got) != 3 || got[1] != "stdio" || got[2] != "--read-only" {
-		t.Fatalf("github command = %#v", got)
+	wantGH := Lab04GitHubCommand()
+	if got := cfg.MCPServers[1].Command; !slices.Equal(got, wantGH) {
+		t.Fatalf("github command = %#v, want %#v", got, wantGH)
 	}
 	if got := cfg.MCPServers[2].Command; len(got) != 2 || got[1] != "mcp-stdio" {
 		t.Fatalf("self command = %#v", got)
@@ -424,12 +426,12 @@ func TestLab04PodMCPStdioCommands(t *testing.T) {
 func TestLab04PodMCPRejectedWithoutFlagAndAlteredArgs(t *testing.T) {
 	cases := [][]string{
 		{"--mcp-server=k8s=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml"},
-		{"--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only", "--mcp-github-owner=google/ax"},
+		{"--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only --tools=get_file_contents,get_latest_release,list_releases", "--mcp-github-owner=google/ax"},
 		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/usr/local/bin/kubernetes-mcp-server --config /tmp/other.toml"},
 		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/tmp/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml"},
-		{"--lab04-pod-mcp", "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio"},
+		{"--lab04-pod-mcp", "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only"},
 		{"--lab04-pod-mcp", "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only --toolsets repos", "--mcp-github-owner=google/ax"},
-		{"--lab04-pod-mcp", "--mcp-server=gh=cmd:/usr/local/bin/github-mcp-server stdio --read-only", "--mcp-github-owner=google/ax"},
+		{"--lab04-pod-mcp", "--mcp-server=gh=cmd:/usr/local/bin/github-mcp-server stdio --read-only --tools=get_file_contents,get_latest_release,list_releases", "--mcp-github-owner=google/ax"},
 		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/bin/sh -c id"},
 		// Legacy mcp-stdio under k8s/github names must not bypass the Lab 04 allowlist.
 		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/tmp/evil-helper mcp-stdio"},

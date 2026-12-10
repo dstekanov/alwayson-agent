@@ -44,7 +44,7 @@ spec:
             - --mcp-server=xray=https://agentgateway-external.agentgateway-system.svc.cluster.local:443/mcp/t/lab04-pod
             - --mcp-trusted-https=xray=https://agentgateway-external.agentgateway-system.svc.cluster.local:443/mcp/t/lab04-pod
             - --mcp-server=k8s=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml
-            - --mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only
+            - --mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only --tools=get_file_contents,get_latest_release,list_releases
             - --mcp-allow-tools=k8s=namespaces_list,pods_list_in_namespace,events_list
             - --mcp-allow-tools=github=get_file_contents,get_latest_release,list_releases
             - --mcp-github-owner=google/ax

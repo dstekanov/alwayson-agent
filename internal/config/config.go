@@ -199,7 +199,7 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.Lab04PodMCP, "lab04-pod-mcp", c.Lab04PodMCP,
 		"Allow the exact Lab 04 Pod stdio MCP commands for servers named k8s and github. Default false. Does not allow arbitrary commands.")
 	fs.Var(&c.serverArgs, "mcp-server",
-		"Upstream MCP server, repeatable. Format name=http://127.0.0.1:port[/path], name=https://127.0.0.1:port/path, or name=cmd:<this-binary> mcp-stdio. With --lab04-pod-mcp, also name=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml and name=cmd:/usr/local/bin/github-mcp-server stdio --read-only. A non-loopback server must be https and must match --mcp-trusted-https exactly.")
+		"Upstream MCP server, repeatable. Format name=http://127.0.0.1:port[/path], name=https://127.0.0.1:port/path, or name=cmd:<this-binary> mcp-stdio. With --lab04-pod-mcp, also name=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml and name=cmd:/usr/local/bin/github-mcp-server stdio --read-only --tools=get_file_contents,get_latest_release,list_releases. A non-loopback server must be https and must match --mcp-trusted-https exactly.")
 	fs.Var(&c.trustedArgs, "mcp-trusted-https",
 		"Exact trusted HTTPS endpoint for one named server, repeatable. Format name=https://host:port/path. TLS verification stays on. The bearer comes from MCP_<NAME>_TOKEN, not from this flag.")
 	fs.Var(&c.headerArgs, "mcp-header",

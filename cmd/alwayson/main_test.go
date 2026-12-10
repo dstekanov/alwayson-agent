@@ -539,7 +539,7 @@ func TestLab04StdioAllowRequiresCanonicalCommands(t *testing.T) {
 			t.Fatalf("child env inherited unrelated secrets: %q", env)
 		}
 	}
-	if !strings.Contains(k8sEnv, "KUBECONFIG=/etc/alwayson/kubeconfig") {
+	if !strings.Contains(k8sEnv, "KUBECONFIG=/etc/alwayson/kube/kubeconfig") {
 		t.Fatalf("k8s env = %q", k8sEnv)
 	}
 	if !strings.Contains(ghEnv, "GITHUB_PERSONAL_ACCESS_TOKEN=gh-synth-token") {
