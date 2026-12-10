@@ -2088,3 +2088,21 @@ Date: 2026-12-09
 ### Verification
 
 `go test -race ./...` exit 0; `go vet ./...` exit 0; `make build` exit 0.
+
+## Lab 04 — Prompt 01 live gate (quota blocker) + prompt test closure
+
+Date: 2026-12-09
+
+### Infrastructure check
+
+Owner approved one dedicated Lab 04 Codespace (`lab04-ax`, 4 CPU / 16 GB, idle 30m) on `dstekanov/alwayson-agent` branch `lab04/ax` at `dc04e14361348ae8bc4d7f9876c27e19beef9f0e`. Lab 03 Codespace `lab03-xray-rwgxx7rpjxf574g` remains Shutdown and untouched.
+
+Codespaces machines for the repo are available (`basicLinux32gb`, `standardLinux32gb`). Billing/usage APIs returned 404 and require OAuth scope `user` (`gh auth refresh -h github.com -s user`). Plan from `/user` is null. With Lab 03 already holding 32 GB storage, a second 32 GB Codespace cannot be shown to fit Free (15 GB-month) or Pro (20 GB-month) included storage without verified usage/budget. Per prompt rules: do not create when quota cannot be verified; do not modify spending limits. No Lab 04 Codespace was created. 01A/01B live deploy and acceptance remain blocked.
+
+### Offline test correction
+
+`TestApprovedTextIgnoresAttackerHashAttribute` now asserts exact `loaded.Text` and ignores a forged `prompt_version` attribute (version still comes from the text `version:` line). Production prompt logic unchanged.
+
+### Verification
+
+`go test -race ./...` exit 0; `go vet ./...` exit 0; `make build` exit 0.

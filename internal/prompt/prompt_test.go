@@ -57,18 +57,22 @@ func TestApprovedTextIgnoresAttackerHashAttribute(t *testing.T) {
 		QN:   "session//memory/ok",
 		Text: text,
 		Attrs: map[string]string{
-			"type":        Type,
-			"workspace":   Workspace,
-			"memory_key":  MemoryKey(DefaultKey),
-			"prompt_hash": Hash("version: forged\nnot the prompt"),
+			"type":           Type,
+			"workspace":      Workspace,
+			"memory_key":     MemoryKey(DefaultKey),
+			"prompt_hash":    Hash("version: forged\nnot the prompt"),
+			"prompt_version": "attacker-forged-version",
 		},
 	}}}
 	loaded, err := testLoader(store).Load(context.Background())
-	if err != nil || loaded.Status != StatusOK || loaded.Hash != Hash(text) || loaded.Version != version {
+	if err != nil || loaded.Status != StatusOK || loaded.Text != text || loaded.Hash != Hash(text) || loaded.Version != version {
 		t.Fatalf("loaded=%+v err=%v", loaded, err)
 	}
 	if loaded.Hash == store.notes[0].Attrs["prompt_hash"] {
 		t.Fatal("loader trusted the note hash")
+	}
+	if loaded.Version == store.notes[0].Attrs["prompt_version"] {
+		t.Fatal("loader trusted the note prompt_version attribute")
 	}
 }
 
