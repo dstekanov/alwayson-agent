@@ -161,9 +161,50 @@ Left `lab04-sample-20261210-175817` in **Crashed** state as evidence (not delete
 
 ---
 
-## 5. Limitations
+## 5. Prompt 02B — Sandbox runner corrective (PASS)
 
-1. Full suspend→SSH probe→suspend→resume→hash persistence **blocked** on GCR pull denial for the pinned runner digest.
+Date: 2026-12-10  
+Base: `8f9dc69` · sample image commit: `4cd2d57` · evidence commit: (this file)  
+AX control plane / EGO / Lab03 / QA / MAX: unchanged.
+
+### Corrective
+
+abox already sets on `ax-system/ax-server`:
+
+```text
+AX_RUNNER_VOLUME_IMAGE=ghcr.io/google/ax/ax-runner-volume@sha256:a85dc4ac3e4b060d9157e3f80c01463544e79a0e92106bacad1e4f3f3cf5e4d5
+```
+
+That mounts the runner at `/opt/ax`, so `spec.profile.image` can be any digest-pinned public image. Replaced inaccessible GCR `ax-task-runner` in `scripts/lab04/sample.yaml` with verified **linux/amd64** Python:
+
+```text
+docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
+```
+
+(Python 3.12.16-slim-trixie; local `docker pull --platform linux/amd64` confirmed the digest.)
+
+### Lifecycle `lab04-sample-20261210-02b`
+
+| Step | Result |
+|---|---|
+| Apply | `TASK_STATE_SUSPENDED`; `WorkspaceReady=True`; `Ready=False reason=Suspended`; `actorUid=f5039464-53c4-4608-acd2-4aa978bede73`; template `ax-d5def7930fb9ee18` |
+| Resume #1 | `TASK_STATE_RUNNING`; `Ready=True reason=TaskRunning` |
+| Write marker | `lab04-02b-probe-20261210-190521-17877` → `/workspace/lab04-probe` |
+| sha256 #1 | `60d5c7297b1210941effea5222360b3f31cd0e239ca800bfd5cd24e3a9798f36` |
+| Suspend | `TASK_STATE_SUSPENDED` |
+| Resume #2 | `TASK_STATE_RUNNING`; `Ready=True` |
+| Read marker | exact same text |
+| sha256 #2 | **identical** `60d5c7297b1210941effea5222360b3f31cd0e239ca800bfd5cd24e3a9798f36` |
+| Actor IDs | name `lab04-sample-20261210-02b`; `actorUid` unchanged across suspend/resume (`f5039464-…`) — proves **filesystem** persistence of `/workspace`, not a cold process tree claim |
+| Final | owned sample suspended after evidence; prior GCR-crashed `lab04-sample-20261210-175817` left as historical evidence; instructor `alwayson` untouched |
+
+**PROBE_PERSISTENCE=PASS**
+
+---
+
+## 6. Limitations
+
+1. Prompt 02 GCR runner pull failure remains historical evidence; Prompt 02B supersedes it for the lifecycle acceptance path.
 2. Chat surface cannot recall X-Ray notes; Prompt 01 note readback used direct tenant MCP.
 3. `namespaces_list` has no context arg for negative route test.
 4. `lab04-xray` Secret token bytes included a trailing newline (broke naive wget headers until trimmed); agent Go client still connected.
@@ -172,13 +213,13 @@ Left `lab04-sample-20261210-175817` in **Crashed** state as evidence (not delete
 
 ---
 
-## 6. Commands worth repeating
+## 7. Commands worth repeating
 
 ```bash
 export PATH=$HOME/.ax/bin:$PATH
 kind export kubeconfig --name abox
 ax --context kind-abox version
 ax --context kind-abox -a default get tasks
+ax --context kind-abox -a default get task lab04-sample-20261210-02b -o yaml
 # Studio (after make studio): curl -fsS http://127.0.0.1:8080/healthz
-ax --context kind-abox -a default get task lab04-sample-20261210-175817 -o yaml
 ```
