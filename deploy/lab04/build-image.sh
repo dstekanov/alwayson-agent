@@ -18,18 +18,20 @@ fi
 BUILD_DATE="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 PLATFORM="${PLATFORM:-linux/amd64}"
 TAG="${TAG:-alwayson-lab04:${SOURCE_COMMIT}}"
-DOCKERFILE_TMP="$(mktemp)"
-trap 'rm -f "$DOCKERFILE_TMP"' EXIT
+CTX="$(mktemp -d)"
+trap 'rm -rf "$CTX"' EXIT
 
-# Dockerfile path is read from the local tree; build context is the archive.
-git show "${SOURCE_COMMIT}:deploy/lab04/Dockerfile" >"$DOCKERFILE_TMP"
+# Extract the committed tree so Dockerfile and context share one directory.
+# Piping the archive into `docker build -` fails here: BuildKit cannot open a
+# host tempfile Dockerfile against a stdin remote context.
+git archive --format=tar "$SOURCE_COMMIT" | tar -x -C "$CTX"
 
-git archive --format=tar "$SOURCE_COMMIT" | docker build \
-  -f "$DOCKERFILE_TMP" \
+docker build \
+  -f "$CTX/deploy/lab04/Dockerfile" \
   --platform "$PLATFORM" \
   --build-arg "SOURCE_COMMIT=${SOURCE_COMMIT}" \
   --build-arg "BUILD_DATE=${BUILD_DATE}" \
   -t "$TAG" \
-  -
+  "$CTX"
 
 echo "built ${TAG} from git archive of ${SOURCE_COMMIT}"
