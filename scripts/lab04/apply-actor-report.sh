@@ -41,9 +41,16 @@ text = (
     .replace("BOOT_B64_PLACEHOLDER", boot_b64)
     .replace("ACTOR_SCRIPT_B64_PLACEHOLDER", script_b64)
 )
-# Guard: applied YAML must not contain a JWT-looking value.
-if "eyJ" in text:
-    raise SystemExit("refusing to apply Task YAML that contains eyJ (likely a JWT)")
+# Guard env values only (script base64 may coincidentally contain "eyJ").
+import re
+for m in re.finditer(r"name:\s*(KUBE_TOKEN|KUBE_CA_DATA)\n\s+value:\s*(\S+)", text):
+    key, val = m.group(1), m.group(2).strip('"')
+    if key == "KUBE_TOKEN" and val != "replaced-by-egress":
+        raise SystemExit(f"refusing apply: KUBE_TOKEN must be replaced-by-egress, got {val[:16]!r}…")
+    if key == "KUBE_CA_DATA":
+        raise SystemExit("refusing apply: KUBE_CA_DATA must not appear in Task YAML")
+if re.search(r"name:\s*KUBE_TOKEN\n\s+value:\s*eyJ", text):
+    raise SystemExit("refusing apply: KUBE_TOKEN looks like a JWT")
 pathlib.Path(out).write_text(text, encoding="utf-8")
 PY
 
