@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Lab 04 Prompt 03A: collect a bounded cluster report INSIDE the AX actor.
 
-Starts a pinned kubernetes-mcp-server child over stdio, calls allowlisted read-only
-tools, and writes /workspace/cluster-report.json. The host must not precompute
-or inject the report body.
+Starts a pinned kubernetes-mcp-server child over stdio (Content-Length framing),
+calls allowlisted read-only tools, and writes /workspace/cluster-report.json.
+The host must not precompute or inject the report body.
 """
 from __future__ import annotations
 
@@ -64,6 +64,8 @@ current-context: lab04-actor
 
 
 class MCPClient:
+    """Stdio MCP client using Content-Length framing (MCP standard)."""
+
     def __init__(self, proc: subprocess.Popen[bytes]) -> None:
         self.proc = proc
         self._id = 0
@@ -73,22 +75,38 @@ class MCPClient:
         self._id += 1
         return self._id
 
-    def _read_message(self, timeout: float = 30.0) -> dict:
+    def _send(self, obj: dict) -> None:
+        raw = json.dumps(obj).encode()
+        frame = f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(frame)
+        self.proc.stdin.flush()
+
+    def _read_message(self, timeout: float = 60.0) -> dict:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if b"\n" in self._buf:
-                line, self._buf = self._buf.split(b"\n", 1)
-                line = line.strip()
-                if not line:
-                    continue
-                return json.loads(line.decode())
+            if b"\r\n\r\n" in self._buf:
+                header_blob, rest = self._buf.split(b"\r\n\r\n", 1)
+                headers: dict[str, str] = {}
+                for line in header_blob.split(b"\r\n"):
+                    if b":" in line:
+                        k, v = line.split(b":", 1)
+                        headers[k.decode().strip().lower()] = v.decode().strip()
+                n = int(headers.get("content-length", "0"))
+                if len(rest) >= n:
+                    body, self._buf = rest[:n], rest[n:]
+                    return json.loads(body.decode())
+                # Incomplete body; keep waiting.
             remaining = max(0.05, deadline - time.monotonic())
             r, _, _ = select.select([self.proc.stdout], [], [], remaining)
             if not r:
                 continue
             chunk = self.proc.stdout.read1(65536)  # type: ignore[attr-defined]
             if not chunk:
-                die("kubernetes-mcp-server closed stdout")
+                err = b""
+                if self.proc.stderr:
+                    err = self.proc.stderr.read() or b""
+                die(f"kubernetes-mcp-server closed stdout: {err[:500]!r}")
             self._buf += chunk
         die("timeout waiting for MCP response")
 
@@ -96,26 +114,19 @@ class MCPClient:
         msg: dict = {"jsonrpc": "2.0", "id": self._next_id(), "method": method}
         if params is not None:
             msg["params"] = params
-        raw = (json.dumps(msg) + "\n").encode()
-        assert self.proc.stdin is not None
-        self.proc.stdin.write(raw)
-        self.proc.stdin.flush()
+        self._send(msg)
         while True:
             resp = self._read_message()
             if resp.get("id") == msg["id"]:
                 if "error" in resp:
                     die(f"MCP {method} error: {resp['error']}")
                 return resp.get("result") or {}
-            # Ignore unrelated notifications/responses.
 
     def notify(self, method: str, params: dict | None = None) -> None:
         msg: dict = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             msg["params"] = params
-        raw = (json.dumps(msg) + "\n").encode()
-        assert self.proc.stdin is not None
-        self.proc.stdin.write(raw)
-        self.proc.stdin.flush()
+        self._send(msg)
 
 
 def tool_text(result: dict) -> str:
@@ -135,7 +146,6 @@ def parse_jsonish(text: str):
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        # Some servers wrap JSON in markdown fences or prose; take first object/array.
         for start, end in (("{", "}"), ("[", "]")):
             i, j = text.find(start), text.rfind(end)
             if i >= 0 and j > i:
@@ -149,6 +159,8 @@ def parse_jsonish(text: str):
 def summarize_namespaces(payload) -> dict:
     names: list[str] = []
     if isinstance(payload, dict):
+        if "raw" in payload and len(payload) == 1:
+            return {"count": 0, "names": [], "parse_error": True, "preview": str(payload["raw"])[:400]}
         items = payload.get("items") or payload.get("namespaces") or payload.get("result") or []
         if isinstance(items, list):
             for it in items:
@@ -158,6 +170,17 @@ def summarize_namespaces(payload) -> dict:
                     n = it.get("name") or (it.get("metadata") or {}).get("name")
                     if n:
                         names.append(str(n))
+        # Some servers return {"namespace_list":[...]} or flat map.
+        for key in ("namespace_list", "NamespaceList"):
+            alt = payload.get(key)
+            if isinstance(alt, list):
+                for it in alt:
+                    if isinstance(it, str):
+                        names.append(it)
+                    elif isinstance(it, dict):
+                        n = it.get("name") or (it.get("metadata") or {}).get("name")
+                        if n:
+                            names.append(str(n))
     elif isinstance(payload, list):
         for it in payload:
             if isinstance(it, str):
@@ -175,7 +198,9 @@ def summarize_pods(payload) -> dict:
     sample: list[dict] = []
     items = []
     if isinstance(payload, dict):
-        items = payload.get("items") or payload.get("pods") or []
+        if "raw" in payload and len(payload) == 1:
+            return {"total": 0, "phases": {}, "sample": [], "parse_error": True, "preview": str(payload["raw"])[:400]}
+        items = payload.get("items") or payload.get("pods") or payload.get("result") or []
     elif isinstance(payload, list):
         items = payload
     if not isinstance(items, list):
@@ -203,7 +228,17 @@ def summarize_events(payload) -> dict:
     markers: list[str] = []
     items = []
     if isinstance(payload, dict):
-        items = payload.get("items") or payload.get("events") or []
+        if "raw" in payload and len(payload) == 1:
+            raw = str(payload["raw"])
+            markers = [m for m in ["lab04-03a-fresh"] if m in raw]
+            return {
+                "count": 0,
+                "reasons": {},
+                "fresh_markers": markers,
+                "parse_error": True,
+                "preview": raw[:400],
+            }
+        items = payload.get("items") or payload.get("events") or payload.get("result") or []
     elif isinstance(payload, list):
         items = payload
     if not isinstance(items, list):
@@ -233,7 +268,6 @@ def main() -> None:
         "KUBECONFIG": os.environ["KUBECONFIG"],
         "SSL_CERT_FILE": os.environ.get("SSL_CERT_FILE", ""),
     }
-    # Do not pass unrelated parent secrets into the MCP child.
     env = {k: v for k, v in env.items() if v}
 
     proc = subprocess.Popen(
@@ -260,26 +294,23 @@ def main() -> None:
             die(f"MCP tools missing; have={sorted(tools)}")
 
         observed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        ns_raw = parse_jsonish(tool_text(client.request("tools/call", {"name": "namespaces_list", "arguments": {}})))
-        # Bounded: one namespace for pods/events to keep the report small.
-        target_ns = os.environ.get("LAB04_REPORT_NAMESPACE", "lab04-alwayson")
-        pods_raw = parse_jsonish(
-            tool_text(
-                client.request(
-                    "tools/call",
-                    {"name": "pods_list_in_namespace", "arguments": {"namespace": target_ns}},
-                )
-            )
-        )
-        events_raw = parse_jsonish(
-            tool_text(
-                client.request(
-                    "tools/call",
-                    {"name": "events_list", "arguments": {"namespace": target_ns}},
-                )
-            )
-        )
+        calls: dict[str, dict] = {}
+        for name, args in [
+            ("namespaces_list", {}),
+            ("pods_list_in_namespace", {"namespace": os.environ.get("LAB04_REPORT_NAMESPACE", "lab04-alwayson")}),
+            ("events_list", {"namespace": os.environ.get("LAB04_REPORT_NAMESPACE", "lab04-alwayson")}),
+        ]:
+            result = client.request("tools/call", {"name": name, "arguments": args})
+            if result.get("isError"):
+                die(f"MCP tool {name} returned isError: {tool_text(result)[:500]}")
+            text = tool_text(result)
+            calls[name] = {
+                "text_len": len(text),
+                "preview": text[:500],
+                "parsed": parse_jsonish(text),
+            }
 
+        target_ns = os.environ.get("LAB04_REPORT_NAMESPACE", "lab04-alwayson")
         report = {
             "schema": "lab04-actor-cluster-report/v1",
             "source": "ax-actor-kubernetes-mcp",
@@ -287,18 +318,38 @@ def main() -> None:
             "mcp_protocol": init.get("protocolVersion") or PROTOCOL,
             "observed_at": observed_at,
             "namespace_focus": target_ns,
-            "namespaces": summarize_namespaces(ns_raw),
-            "pods": summarize_pods(pods_raw),
-            "events": summarize_events(events_raw),
+            "namespaces": summarize_namespaces(calls["namespaces_list"]["parsed"]),
+            "pods": summarize_pods(calls["pods_list_in_namespace"]["parsed"]),
+            "events": summarize_events(calls["events_list"]["parsed"]),
+            "tool_previews": {
+                k: {"text_len": v["text_len"], "preview": v["preview"]} for k, v in calls.items()
+            },
             "notes": [
                 "Collected inside the AX Task actor via stdio MCP; not host-precomputed.",
                 "Pod phase counts are not readiness. Secret resources remain denied by MCP config and RBAC.",
             ],
         }
+        # Require a non-empty observation for acceptance.
+        if report["namespaces"]["count"] == 0 and report["pods"]["total"] == 0:
+            die(
+                "empty observation; previews="
+                + json.dumps(report["tool_previews"])[:1500]
+            )
         REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
         REPORT_PATH.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"wrote {REPORT_PATH}")
-        print(json.dumps({"observed_at": observed_at, "pods_total": report["pods"]["total"], "ns_count": report["namespaces"]["count"]}))
+        print(f"wrote {REPORT_PATH}", flush=True)
+        print(
+            json.dumps(
+                {
+                    "observed_at": observed_at,
+                    "pods_total": report["pods"]["total"],
+                    "ns_count": report["namespaces"]["count"],
+                    "events_count": report["events"]["count"],
+                    "fresh_markers": report["events"]["fresh_markers"],
+                }
+            ),
+            flush=True,
+        )
     finally:
         try:
             if proc.stdin:
@@ -311,7 +362,6 @@ def main() -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
 
-    # Keep the sandbox alive for Studio / ax ssh inspection.
     sleep_for = int(os.environ.get("LAB04_ACTOR_SLEEP", "600"))
     time.sleep(max(0, sleep_for))
 
