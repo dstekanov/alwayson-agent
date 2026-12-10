@@ -3,7 +3,7 @@
 Date: 2026-12-10  
 Branch: `lab04/ax`  
 Base: `b20d2bb`  
-Evidence HEAD: (see RESULT commit)
+Evidence HEAD: `48eef195fd0f4544d93d5422d5d9828c723cc44c`
 
 ## Goal
 
