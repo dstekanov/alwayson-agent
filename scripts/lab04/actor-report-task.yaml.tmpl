@@ -1,8 +1,8 @@
-# Prompt 03A: AX Task whose actor collects a live K8s MCP report.
-# Image: verified public python:3.12-slim digest. AX_RUNNER_VOLUME supplies /opt/ax.
-# kubernetes-mcp-server v0.1.3 is fetched inside the sandbox with a pinned sha256
-# (ATE cannot pull a kind-local image from Docker Hub).
-# Placeholders substituted at apply time; secrets never committed.
+# Prompt 03A-C: Actor Task with gateway credential injection.
+# KUBE_TOKEN is the Substrate placeholder only — real SA token stays in
+# ax-system/lab04-actor-kube and is injected on egress (ate-secret://).
+# No KUBE_CA_DATA in the Task: actor builds kubeconfig CA from SSL_CERT_FILE
+# (egress MITM trust bundle) so HTTPS termination can rewrite Authorization.
 apiVersion: ax.io/v1alpha1
 kind: Gateway
 metadata:
@@ -10,9 +10,13 @@ metadata:
   atespace: default
 spec:
   egress:
-    - tlsPassthrough:
+    - https:
         hostnames: [kubernetes.default.svc.cluster.local]
-        ports: {numbers: [443]}
+        effects:
+          replaceHeaders:
+            - header: Authorization
+              prefix: "Bearer "
+              credentialUri: "ate-secret://k8s.io/default/ax-system/lab04-actor-kube/token"
     - https:
         hostnames:
           - github.com
@@ -39,9 +43,7 @@ spec:
     - import base64,os; exec(base64.b64decode(os.environ["LAB04_BOOT_B64"]))
   env:
     - name: KUBE_TOKEN
-      value: "KUBE_TOKEN_PLACEHOLDER"
-    - name: KUBE_CA_DATA
-      value: "KUBE_CA_DATA_PLACEHOLDER"
+      value: "replaced-by-egress"
     - name: KUBE_SERVER
       value: "https://kubernetes.default.svc.cluster.local"
     - name: LAB04_REPORT_NAMESPACE
@@ -54,6 +56,12 @@ spec:
       value: "/tmp/lab04-k8s-mcp.toml"
     - name: LAB04_REPORT_PATH
       value: "/workspace/cluster-report.json"
+    - name: LAB04_RESULT_PATH
+      value: "/workspace/RESULT.json"
+    - name: LAB04_MCP_MAX_FRAME
+      value: "65536"
+    - name: LAB04_MCP_MAX_TOOL_CHARS
+      value: "48000"
     - name: LAB04_MCP_URL
       value: "https://github.com/containers/kubernetes-mcp-server/releases/download/v0.1.3/kubernetes-mcp-server-linux-amd64"
     - name: LAB04_MCP_SHA256
