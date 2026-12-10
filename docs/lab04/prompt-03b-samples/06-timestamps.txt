@@ -1,0 +1,6 @@
+booked_at: 2026-12-10T22:02:47Z
+due_at: 2026-12-10T22:07:47Z
+started_at: 2026-12-10T22:07:47Z
+observed_at: 2026-12-10T22:07:57.499040Z
+finished_at: 2026-12-10T22:08:00Z
+delivered_at: 2026-12-10T22:08:03Z

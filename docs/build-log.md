@@ -2124,3 +2124,9 @@ F-L04-06: deleted owned credential-bearing Task `lab04-actor-20261210-202747`. F
 Date: 2026-12-10
 
 Appended verified kube-root-ca (`sha256=35:1C:E6:…`) to `ate-system/egress-ca-bundle` (147→148 certs), restarted `atenet-egress`, rolled back via saved YAML. Live Task `lab04-actor-20261210-211311` with `KUBE_TOKEN=replaced-by-egress` and Gateway `ate-secret` produced `RESULT.json status=ok` and cluster report sha256 `93092b12…`; egress logs show kubernetes API `http.status=200`. Evidence: `docs/lab04/tls-trust-actor-acceptance.md`.
+
+## Lab 04 — Prompt 03B MAX Scheduled Report
+
+Date: 2026-12-10
+
+Replaced P0 host-precomputed `CLUSTER_REPORT` with due-time dispatch of the verified ate-secret Actor. Host scheduler (`ALWAYSON_LAB04_AX=1`) books via chat, waits five minutes, applies Actor Task, polls `RESULT.json` via `ax ssh <task>`, returns the MCP report through `cluster report status`. Live task `lab04-sched-20261210-220247` observed mid-wait marker `lab04-03a-fresh-20261210-220247`; report sha256 `40ce57b3…`. Evidence: `docs/lab04/prompt-03b-scheduled-report.md`.

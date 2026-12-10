@@ -1,0 +1,75 @@
+lab04-sched-20261210-220247: completed (due 2026-12-10 22:07:47 UTC)
+booked_at: 2026-12-10T22:02:47Z
+due_at: 2026-12-10T22:07:47Z
+started_at: 2026-12-10T22:07:47Z
+observed_at: 2026-12-10T22:07:57.499040Z
+finished_at: 2026-12-10T22:08:00Z
+delivered_at: 2026-12-10T22:08:03Z
+---
+{
+  "credential_mode": "gateway-ate-secret",
+  "events": {
+    "count": 3,
+    "fresh_markers": [
+      "lab04-03a-fresh-20261210-211311",
+      "lab04-03a-fresh-20261210-215431",
+      "lab04-03a-fresh-20261210-220247"
+    ],
+    "reasons": {
+      "Lab04ActorProof": 1,
+      "Lab04ScheduledReport": 2
+    }
+  },
+  "mcp_max_frame": 65536,
+  "mcp_protocol": "2025-03-26",
+  "mcp_server": "kubernetes-mcp-server",
+  "namespace_focus": "lab04-alwayson",
+  "namespaces": {
+    "count": 16,
+    "names": [
+      "agentgateway-system",
+      "alwayson",
+      "ate-system",
+      "ax-system",
+      "default",
+      "ego",
+      "flux-operator-bootstrap",
+      "flux-system",
+      "kagent",
+      "kube-node-lease",
+      "kube-public",
+      "kube-system",
+      "lab04-alwayson",
+      "local-path-storage",
+      "podcertificate-controller-system",
+      "xray"
+    ]
+  },
+  "notes": [
+    "Collected inside the AX Task actor via stdio MCP; not host-precomputed.",
+    "Kube Authorization injected by Gateway ate-secret; Task holds replaced-by-egress only.",
+    "Pod STATUS from MCP tables is not readiness. Secret resources remain denied."
+  ],
+  "observed_at": "2026-12-10T22:07:57.499040Z",
+  "pods": {
+    "phases": {
+      "Running": 1
+    },
+    "sample": [
+      {
+        "name": "alwayson-79bf6fc97c-fs22b",
+        "namespace": "lab04-alwayson",
+        "phase": "Running"
+      }
+    ],
+    "total": 1
+  },
+  "schema": "lab04-actor-cluster-report/v1",
+  "source": "ax-actor-kubernetes-mcp",
+  "tool_previews": {
+    "events_list": "# The following events (YAML format) were found:\n- InvolvedObject:\n    Kind: Namespace\n    Name: lab04-alwayson\n    apiVersion: v1\n  Message: lab04-03a-fresh-20261210-211311 synthetic marker for Prompt 03A-D\n  Namespace: lab04-alwayson\n  Reason: Lab04ActorProof\n  Timestamp: 0001-01-01 00:00:00 +0000 UTC\n  Type: Normal\n- InvolvedObject:\n    Kind: Namespace\n    Name: lab04-alwayson\n    apiVersion: v",
+    "namespaces_list": "APIVERSION   KIND        NAME                               STATUS   AGE   LABELS\nv1           Namespace   agentgateway-system                Active   19h   kubernetes.io/metadata.name=agentgateway-system,kustomize.toolkit.fluxcd.io/name=releases-crds,kustomize.toolkit.fluxcd.io/namespace=flux-system\nv1           Namespace   alwayson                           Active   19h   kubernetes.io/metadata.",
+    "pods_list_in_namespace": "NAMESPACE        APIVERSION   KIND   NAME                        READY   STATUS    RESTARTS       AGE     IP           NODE          NOMINATED NODE   READINESS GATES   LABELS\nlab04-alwayson   v1           Pod    alwayson-79bf6fc97c-fs22b   1/1     Running   6 (140m ago)   4h43m   10.244.1.5   abox-worker   <none>           <none>            app.kubernetes.io/name=alwayson,app.kubernetes.io/part-of"
+  }
+}
+
