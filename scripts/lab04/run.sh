@@ -10,7 +10,49 @@ if [[ "$(kubectl config current-context)" != "$ctx" ]]; then
   echo 'Refusing to run: select the dedicated Lab 04 kind-abox kubeconfig/context first.' >&2; exit 1
 fi
 kube() { kubectl --context "$ctx" "$@"; }
-ax4() { ax --context "$ctx" "$@"; }
+ax4() { ax --context "$ctx" -a default "$@"; }
+
+# Bounded poll for AX Task conditions. Does not assume readiness after resume/suspend.
+# Usage: wait_task_cond <name> <Suspended|Ready> <timeout_seconds>
+wait_task_cond() {
+  local name=$1 want=$2 timeout=${3:-300}
+  local start now state
+  start=$(date +%s)
+  while true; do
+    ax4 get task "$name" -o yaml >"/tmp/ax-task-${name}.yaml" 2>/dev/null || true
+    state=$(awk '/^[[:space:]]*state:/{print $2; exit}' "/tmp/ax-task-${name}.yaml" || true)
+    case "$want" in
+      Suspended)
+        if grep -A3 'type: Suspended' "/tmp/ax-task-${name}.yaml" 2>/dev/null | grep -qE 'status: "True"|status: True' \
+          || [[ "$state" == *SUSPENDED* ]]; then
+          echo "task $name reached Suspended (state=$state)"
+          return 0
+        fi
+        # Apply leaves Ready=False reason=Suspended without a Suspended condition type on some builds.
+        if grep -A5 'type: Ready' "/tmp/ax-task-${name}.yaml" 2>/dev/null | grep -q 'reason: Suspended' \
+          && [[ "$state" == *SUSPENDED* ]]; then
+          echo "task $name Suspended via Ready reason (state=$state)"
+          return 0
+        fi
+        ;;
+      Ready)
+        if grep -A3 'type: Ready' "/tmp/ax-task-${name}.yaml" 2>/dev/null | grep -qE 'status: "True"|status: True' \
+          && grep -A3 'type: WorkspaceReady' "/tmp/ax-task-${name}.yaml" 2>/dev/null | grep -qE 'status: "True"|status: True'; then
+          echo "task $name Ready+WorkspaceReady (state=$state)"
+          return 0
+        fi
+        ;;
+      *) echo "unknown want=$want" >&2; return 2 ;;
+    esac
+    now=$(date +%s)
+    if (( now - start >= timeout )); then
+      echo "timeout waiting for $want on $name (state=$state)" >&2
+      return 1
+    fi
+    sleep 5
+  done
+}
+
 case "${1:-}" in
   preflight)
     kube get nodes
@@ -26,24 +68,39 @@ case "${1:-}" in
     exec kubectl --context "$ctx" -n xray port-forward --address 127.0.0.1 svc/xray 18150:80
     ;;
   sample)
-    existing=$(ax4 get tasks)
-    if printf '%s\n' "$existing" | awk '$1=="lab04-sample"{found=1} END{exit !found}'; then
-      echo 'Sample already exists; inspect it before rerunning.' >&2; exit 1
+    # Unique name avoids colliding with a prior crashed sample. Override with LAB04_SAMPLE_NAME.
+    name="${LAB04_SAMPLE_NAME:-lab04-sample-$(date -u +%Y%m%d-%H%M%S)}"
+    if ! [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
+      echo "invalid sample name $name (RFC 1123 lowercase label)" >&2; exit 1
     fi
-    ax4 apply -f scripts/lab04/sample.yaml
-    ax4 resume task lab04-sample
-    ax4 describe task lab04-sample
+    existing=$(ax4 get tasks)
+    if printf '%s\n' "$existing" | awk -v n="$name" '$1==n{found=1} END{exit !found}'; then
+      echo "Sample $name already exists; inspect it before rerunning." >&2; exit 1
+    fi
+    tmp=$(mktemp)
+    sed "s/^  name: lab04-sample$/  name: ${name}/" scripts/lab04/sample.yaml >"$tmp"
+    ax4 apply -f "$tmp"
+    rm -f "$tmp"
+    wait_task_cond "$name" Suspended 90
+    ax4 resume task "$name"
+    wait_task_cond "$name" Ready 300
+    ax4 get task "$name" -o yaml
     # The probe is created by SSH, not the task's boot command.
     probe="lab04-$(date +%s)-$$"
-    ax4 ssh lab04-sample -- sh -c 'printf "%s\n" "$1" > /workspace/lab04-probe' sh "$probe"
-    ax4 suspend task lab04-sample
-    ax4 describe task lab04-sample
-    ax4 resume task lab04-sample
-    observed=$(ax4 ssh lab04-sample -- cat /workspace/lab04-probe)
+    ax4 ssh "$name" -- sh -c 'printf "%s\n" "$1" > /workspace/lab04-probe' sh "$probe"
+    ax4 ssh "$name" -- sha256sum /workspace/lab04-probe
+    ax4 suspend task "$name"
+    wait_task_cond "$name" Suspended 300
+    ax4 resume task "$name"
+    wait_task_cond "$name" Ready 300
+    observed=$(ax4 ssh "$name" -- cat /workspace/lab04-probe)
     [[ "$observed" == "$probe" ]] || { echo 'Workspace probe did not survive resume' >&2; exit 1; }
     echo 'PASS: workspace probe survived suspend/resume.'
-    ax4 describe task lab04-sample
-    echo 'Inspect the actor in Studio; explicit cleanup: ax --context kind-abox delete task lab04-sample'
+    ax4 get task "$name" -o yaml
+    ax4 suspend task "$name" || true
+    wait_task_cond "$name" Suspended 120 || true
+    echo "Inspect the actor in Studio; owned sample name=$name"
+    echo "Explicit cleanup: ax --context kind-abox -a default delete task $name"
     ;;
   agent)
     : "${LAB04_XRAY_TENANT:?set the scoped X-Ray tenant}"
