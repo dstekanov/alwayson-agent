@@ -60,7 +60,7 @@ def fingerprints(pem: str):
     for b in blocks:
         out = subprocess.check_output(
             ["openssl", "x509", "-noout", "-fingerprint", "-sha256"],
-            input=b.encode(),
+            input=b,
             text=True,
         )
         fps.append(out.split("=")[-1].strip().replace(":", "").lower())
