@@ -2118,3 +2118,9 @@ AX Task `lab04-actor-20261210-202747` on public `python:3.12-slim@sha256:4a68d31
 Date: 2026-12-10
 
 F-L04-06: deleted owned credential-bearing Task `lab04-actor-20261210-202747`. F-L04-07: Task now uses `KUBE_TOKEN=replaced-by-egress` and Gateway `ate-secret://…/lab04-actor-kube/token`; RESULT.json + 64KiB MCP bounds added. Live K8s MCP via HTTPS injection blocked: atenet-egress upstream `UnknownIssuer` to API server (`http.status=503`). Did not fall back to JWT-in-Task. Evidence: `docs/lab04/actor-security-contract.md`.
+
+## Lab 04 — Prompt 03A-D TLS Trust & Scoped Actor Acceptance
+
+Date: 2026-12-10
+
+Appended verified kube-root-ca (`sha256=35:1C:E6:…`) to `ate-system/egress-ca-bundle` (147→148 certs), restarted `atenet-egress`, rolled back via saved YAML. Live Task `lab04-actor-20261210-211311` with `KUBE_TOKEN=replaced-by-egress` and Gateway `ate-secret` produced `RESULT.json status=ok` and cluster report sha256 `93092b12…`; egress logs show kubernetes API `http.status=200`. Evidence: `docs/lab04/tls-trust-actor-acceptance.md`.

@@ -1,0 +1,19 @@
+{
+  "credential_mode": "gateway-ate-secret",
+  "events_count": 6,
+  "fresh_markers": [
+    "lab04-03a-fresh-20261210-201319",
+    "lab04-03a-fresh-20261210-201440",
+    "lab04-03a-fresh-20261210-201703",
+    "lab04-03a-fresh-20261210-202747",
+    "lab04-03a-fresh-20261210-210036",
+    "lab04-03a-fresh-20261210-211311"
+  ],
+  "ns_count": 16,
+  "observed_at": "2026-12-10T21:13:24.293799Z",
+  "pods_total": 1,
+  "report_path": "/workspace/cluster-report.json",
+  "report_sha256": "93092b129aedff77ad3e7953b1d4bd2b26314256626f84cb06dcb112f1d9c26f",
+  "schema": "lab04-actor-result/v1",
+  "status": "ok"
+}
