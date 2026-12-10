@@ -219,7 +219,10 @@ func run(ctx context.Context, args []string, stderr io.Writer, connect connector
 	specs := mcpSpecs(cfg)
 	var sessions *mcpclient.Manager
 	if len(specs) > 0 {
-		sessions = mcpclient.Dial(ctx, specs, log, mcpclient.Options{Timeout: cfg.EffectiveMCPTimeout()})
+		sessions = mcpclient.Dial(ctx, specs, log, mcpclient.Options{
+			Timeout:    cfg.EffectiveMCPTimeout(),
+			StdioAllow: lab04StdioAllow(cfg),
+		})
 	}
 	workspace := cfg.Workspace
 	if strings.TrimSpace(workspace) == "" {
@@ -688,10 +691,13 @@ func mcpSpecs(cfg config.Config) []mcpclient.ServerSpec {
 	specs := make([]mcpclient.ServerSpec, 0, len(cfg.MCPServers))
 	for _, server := range cfg.MCPServers {
 		hdr := headers[server.Name].Clone()
-		if githubServer(server.Name) {
-			hdr = withGitHubBearer(hdr)
-		} else {
-			hdr = withEnvBearer(server.Name, hdr)
+		// Stdio Lab 04 children receive a sanitized env and do not use HTTP headers.
+		if len(server.Command) == 0 {
+			if githubServer(server.Name) {
+				hdr = withGitHubBearer(hdr)
+			} else {
+				hdr = withEnvBearer(server.Name, hdr)
+			}
 		}
 		specs = append(specs, mcpclient.ServerSpec{
 			Name:       server.Name,
@@ -702,6 +708,57 @@ func mcpSpecs(cfg config.Config) []mcpclient.ServerSpec {
 		})
 	}
 	return specs
+}
+
+// lab04StdioAllow returns exact Path/Args/Env replacements for opted-in Pod MCP
+// children. Env replaces the parent environment; it is not merged.
+func lab04StdioAllow(cfg config.Config) []mcpclient.StdioCommand {
+	if !cfg.Lab04PodMCP {
+		return nil
+	}
+	var out []mcpclient.StdioCommand
+	for _, server := range cfg.MCPServers {
+		if len(server.Command) == 0 {
+			continue
+		}
+		switch server.Name {
+		case "k8s":
+			out = append(out, mcpclient.StdioCommand{
+				Path: server.Command[0],
+				Args: append([]string(nil), server.Command[1:]...),
+				Env:  lab04K8sEnv(),
+			})
+		case "github":
+			out = append(out, mcpclient.StdioCommand{
+				Path: server.Command[0],
+				Args: append([]string(nil), server.Command[1:]...),
+				Env:  lab04GitHubEnv(),
+			})
+		}
+	}
+	return out
+}
+
+func lab04K8sEnv() []string {
+	env := []string{
+		"HOME=/tmp",
+		"KUBECONFIG=/etc/alwayson/kubeconfig",
+	}
+	if v := strings.TrimSpace(os.Getenv("SSL_CERT_FILE")); v != "" {
+		env = append(env, "SSL_CERT_FILE="+v)
+	}
+	return env
+}
+
+func lab04GitHubEnv() []string {
+	env := []string{"HOME=/tmp"}
+	if v := strings.TrimSpace(os.Getenv("SSL_CERT_FILE")); v != "" {
+		env = append(env, "SSL_CERT_FILE="+v)
+	}
+	if token := githubBearer(); token != "" {
+		env = append(env, "GITHUB_PERSONAL_ACCESS_TOKEN="+token)
+	}
+	return env
 }
 
 func withEnvBearer(server string, hdr http.Header) http.Header {

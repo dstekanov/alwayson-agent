@@ -1,0 +1,132 @@
+# Lab 04 Pod: our image, private loopback UI/MCP, scoped identity.
+# Replace IMAGE_PLACEHOLDER before apply. imagePullPolicy Never for kind-loaded tags.
+# Create secrets and the egress CA ConfigMap first (see README.md). No public Service/Ingress.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alwayson
+  namespace: lab04-alwayson
+  labels:
+    app.kubernetes.io/name: alwayson
+    app.kubernetes.io/part-of: lab04
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alwayson
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: alwayson
+        app.kubernetes.io/part-of: lab04
+    spec:
+      serviceAccountName: lab04-alwayson
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alwayson
+          image: IMAGE_PLACEHOLDER
+          imagePullPolicy: Never
+          args:
+            - --log-format=json
+            - --kubeconfig=/etc/alwayson/kubeconfig
+            - --context=lab04-abox
+            - --workspace=lab04-abox
+            - --lab04-pod-mcp
+            - --mcp-listen=127.0.0.1:8090
+            - --mcp-server=xray=https://agentgateway-external.agentgateway-system.svc.cluster.local:443/mcp/t/lab04-pod
+            - --mcp-trusted-https=xray=https://agentgateway-external.agentgateway-system.svc.cluster.local:443/mcp/t/lab04-pod
+            - --mcp-server=k8s=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml
+            - --mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only
+            - --mcp-allow-tools=k8s=namespaces_list,pods_list_in_namespace,events_list
+            - --mcp-allow-tools=github=get_file_contents,get_latest_release,list_releases
+            - --mcp-github-owner=google/ax
+            - --mcp-github-owner=triageagent-dev/alwayson
+            - --xray-memory-map=mem.lab04-pod
+            - --xray-map=XRAY_CATALOG_MAP_PLACEHOLDER
+            - --chat-prompt-seed=/etc/alwayson/prompts/chat-system-prompt.md
+            - --reflection-prompt-seed=/etc/alwayson/prompts/reflection-system-prompt.md
+          env:
+            - name: HOME
+              value: /tmp
+            - name: SSL_CERT_FILE
+              value: /etc/alwayson/certs/ca-certificates.crt
+            - name: KUBECONFIG
+              value: /etc/alwayson/kubeconfig
+            - name: MCP_XRAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: lab04-xray
+                  key: token
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: lab04-gemini
+                  key: api-key
+                  optional: true
+            - name: GITHUB_PERSONAL_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: lab04-github
+                  key: token
+                  optional: true
+          ports:
+            - name: http
+              containerPort: 8090
+              protocol: TCP
+          # Listener is 127.0.0.1 only: TCP probes to the Pod IP cannot succeed.
+          # Exec checks loopback HTTP (process readiness). Upstream MCP readiness
+          # is verified separately via private port-forward and tool calls.
+          readinessProbe:
+            exec:
+              command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/"]
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/"]
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 192Mi
+            limits:
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: kubeconfig
+              mountPath: /etc/alwayson/kubeconfig
+              subPath: kubeconfig
+              readOnly: true
+            - name: egress-ca
+              mountPath: /etc/alwayson/certs
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: kubeconfig
+          configMap:
+            name: lab04-kubeconfig
+        - name: egress-ca
+          configMap:
+            name: lab04-egress-ca
+            items:
+              - key: ca-certificates.crt
+                path: ca-certificates.crt

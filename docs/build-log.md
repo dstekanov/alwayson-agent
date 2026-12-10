@@ -2052,3 +2052,24 @@ Why can `--reflection-prompt-seed` alone not update an already-stored prompt not
 
 
 
+
+## Lab 04 — Prompt 01 (Pod MCP + deploy manifests)
+
+Date: 2026-12-09
+
+### Decision
+
+Execute orchestrator Prompt 01 on `lab04/ax`. Offline implementation only: no owner-authorized Lab 04 Codespace existed (only Shutdown Lab 03 Codespace), so the 01A abox deployment gate stopped. Independent 01B/01C work continued.
+
+Added default-off `--lab04-pod-mcp` so config accepts only the exact Pod stdio commands for `k8s` and `github`, preserves `cmd:<binary> mcp-stdio`, and wires `mcpclient.Options.StdioAllow` with sanitized per-child env (no parent Gemini/X-Ray inheritance). Created `deploy/lab04/*` for namespace/RBAC, loopback Deployment, Dockerfile with pinned MCP image digests, and kubeconfig using `tokenFile` (no embedded tokens).
+
+### Observed result
+
+- `gofmt`, `go vet ./...`, `make build`: ok
+- `go test -race` on Lab 04 packages: ok (`config`, `mcp/client`, `cmd/alwayson`, `mcp/route`, and full suite except pre-existing `internal/prompt` cite-exp-1 hash failure)
+- YAML/scripts validated
+- Live abox/Flux/Pod rollout: **BLOCKED** (no Lab 04 host)
+
+### Limitations
+
+01A cluster evidence, kind image load, X-Ray tenant `lab04-pod`, RBAC can-i on live SA, and through-agent MCP tool calls remain pending an authorized Lab 04 environment.

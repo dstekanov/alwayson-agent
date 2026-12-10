@@ -380,3 +380,76 @@ func TestRejectNegativeResync(t *testing.T) {
 		t.Fatalf("error %q does not name --resync", err)
 	}
 }
+
+func TestLab04PodMCPStdioCommands(t *testing.T) {
+	k8sFlag := "--mcp-server=k8s=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml"
+	ghFlag := "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only"
+
+	fs := flag.NewFlagSet("alwayson", flag.ContinueOnError)
+	cfg := Default()
+	cfg.AddFlags(fs)
+	err := fs.Parse([]string{
+		"--lab04-pod-mcp",
+		k8sFlag,
+		ghFlag,
+		"--mcp-server=self=cmd:/tmp/alwayson mcp-stdio",
+		"--mcp-github-owner=google/ax",
+		"--mcp-github-owner=triageagent-dev/alwayson",
+		"--mcp-allow-tools=k8s=namespaces_list,pods_list_in_namespace,events_list",
+		"--mcp-allow-tools=github=get_file_contents,get_latest_release,list_releases",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Lab04PodMCP {
+		t.Fatal("lab04-pod-mcp default-off was not set")
+	}
+	if len(cfg.MCPServers) != 3 {
+		t.Fatalf("servers = %+v", cfg.MCPServers)
+	}
+	if got := cfg.MCPServers[0].Command; len(got) != 3 || got[0] != Lab04K8sCommand()[0] {
+		t.Fatalf("k8s command = %#v", got)
+	}
+	if got := cfg.MCPServers[1].Command; len(got) != 3 || got[1] != "stdio" || got[2] != "--read-only" {
+		t.Fatalf("github command = %#v", got)
+	}
+	if got := cfg.MCPServers[2].Command; len(got) != 2 || got[1] != "mcp-stdio" {
+		t.Fatalf("self command = %#v", got)
+	}
+}
+
+func TestLab04PodMCPRejectedWithoutFlagAndAlteredArgs(t *testing.T) {
+	cases := [][]string{
+		{"--mcp-server=k8s=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml"},
+		{"--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only", "--mcp-github-owner=google/ax"},
+		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/usr/local/bin/kubernetes-mcp-server --config /tmp/other.toml"},
+		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/tmp/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml"},
+		{"--lab04-pod-mcp", "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio"},
+		{"--lab04-pod-mcp", "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only --toolsets repos", "--mcp-github-owner=google/ax"},
+		{"--lab04-pod-mcp", "--mcp-server=gh=cmd:/usr/local/bin/github-mcp-server stdio --read-only", "--mcp-github-owner=google/ax"},
+		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/bin/sh -c id"},
+	}
+	for _, args := range cases {
+		fs := flag.NewFlagSet("alwayson", flag.ContinueOnError)
+		fs.SetOutput(&strings.Builder{})
+		cfg := Default()
+		cfg.AddFlags(fs)
+		err := fs.Parse(args)
+		if err == nil {
+			err = cfg.Validate()
+		}
+		if err == nil {
+			t.Fatalf("accepted %#v", args)
+		}
+	}
+}
+
+func TestLab04PodMCPDefaultOff(t *testing.T) {
+	cfg := Default()
+	if cfg.Lab04PodMCP {
+		t.Fatal("lab04-pod-mcp must default off")
+	}
+}

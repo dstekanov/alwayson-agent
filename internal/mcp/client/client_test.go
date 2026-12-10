@@ -209,6 +209,32 @@ func TestDeniedStdioCommandIsNotExecuted(t *testing.T) {
 	}
 }
 
+func TestStdioAllowRejectsAlteredArgs(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Extra allow entry uses empty args (Lab-style exact argv). Altered args must not match.
+	mgr := Dial(ctx, []ServerSpec{{Name: "stdio", Command: []string{exe, "--not-allowed"}}}, zerolog.Nop(), Options{
+		Timeout: time.Second,
+		StdioAllow: []StdioCommand{{
+			Path: exe,
+			Args: []string{},
+			Env:  []string{"ALWAYSON_LEARN_MCP_STDIO=1", "HOME=/tmp"},
+		}},
+	})
+	t.Cleanup(func() { _ = mgr.Close() })
+	mgr.Wait(ctx)
+	if mgr.HasServer("stdio") {
+		t.Fatal("altered args connected")
+	}
+	if len(mgr.Failures()) != 1 || !strings.Contains(mgr.Failures()[0].Err, "not the approved helper") {
+		t.Fatalf("failures = %+v", mgr.Failures())
+	}
+}
+
 func TestApprovedStdioHelperListsAndCallsGetVersion(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {

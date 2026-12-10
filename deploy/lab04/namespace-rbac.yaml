@@ -1,0 +1,78 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lab04-alwayson
+  labels:
+    app.kubernetes.io/name: alwayson
+    app.kubernetes.io/part-of: lab04
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lab04-alwayson
+  namespace: lab04-alwayson
+  labels:
+    app.kubernetes.io/name: alwayson
+    app.kubernetes.io/part-of: lab04
+---
+# Narrow cluster read for Events ingest and the in-Pod kubernetes MCP.
+# No Secrets, exec, create/patch/delete, or cluster-admin.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lab04-alwayson-read
+  labels:
+    app.kubernetes.io/name: alwayson
+    app.kubernetes.io/part-of: lab04
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "namespaces", "nodes", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lab04-alwayson-read
+  labels:
+    app.kubernetes.io/name: alwayson
+    app.kubernetes.io/part-of: lab04
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: lab04-alwayson-read
+subjects:
+  - kind: ServiceAccount
+    name: lab04-alwayson
+    namespace: lab04-alwayson
+---
+# Read-only ConfigMap of the single-context kubeconfig (no embedded tokens).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lab04-kubeconfig
+  namespace: lab04-alwayson
+  labels:
+    app.kubernetes.io/name: alwayson
+    app.kubernetes.io/part-of: lab04
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: lab04-abox
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+      - name: lab04-abox
+        user:
+          tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+      - name: lab04-abox
+        context:
+          cluster: lab04-abox
+          user: lab04-abox
+    current-context: lab04-abox

@@ -118,8 +118,11 @@ type Config struct {
 	ChatPromptTTL  time.Duration
 	CatalogFile    string
 	CatalogTTL     time.Duration
-	serverArgs     stringList
-	headerArgs     stringList
+	// Lab04PodMCP opts into the exact in-Pod k8s/github stdio MCP commands.
+	// Default false. Without it those commands stay rejected.
+	Lab04PodMCP bool
+	serverArgs  stringList
+	headerArgs  stringList
 }
 
 // Default returns flag defaults. SkipInfo is on so Normal adds stay out of
@@ -193,8 +196,10 @@ func (c *Config) AddFlags(fs *flag.FlagSet) {
 		"Fixed dedup window, measured from the first occurrence. 0 uses the default of 5m.")
 	fs.IntVar(&c.DedupMaxKeys, "dedup-max-keys", c.DedupMaxKeys,
 		"Maximum dedup keys. 0 uses the default of 10000. At the cap, the least recently updated key is evicted.")
+	fs.BoolVar(&c.Lab04PodMCP, "lab04-pod-mcp", c.Lab04PodMCP,
+		"Allow the exact Lab 04 Pod stdio MCP commands for servers named k8s and github. Default false. Does not allow arbitrary commands.")
 	fs.Var(&c.serverArgs, "mcp-server",
-		"Upstream MCP server, repeatable. Format name=http://127.0.0.1:port[/path], name=https://127.0.0.1:port/path, or name=cmd:<this-binary> mcp-stdio. A non-loopback server must be https and must match --mcp-trusted-https exactly.")
+		"Upstream MCP server, repeatable. Format name=http://127.0.0.1:port[/path], name=https://127.0.0.1:port/path, or name=cmd:<this-binary> mcp-stdio. With --lab04-pod-mcp, also name=cmd:/usr/local/bin/kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml and name=cmd:/usr/local/bin/github-mcp-server stdio --read-only. A non-loopback server must be https and must match --mcp-trusted-https exactly.")
 	fs.Var(&c.trustedArgs, "mcp-trusted-https",
 		"Exact trusted HTTPS endpoint for one named server, repeatable. Format name=https://host:port/path. TLS verification stays on. The bearer comes from MCP_<NAME>_TOKEN, not from this flag.")
 	fs.Var(&c.headerArgs, "mcp-header",

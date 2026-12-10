@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/dstekanov/alwayson-learn/internal/config"
 	"github.com/dstekanov/alwayson-learn/internal/kube"
 )
 
@@ -501,6 +502,61 @@ func failIfCalled(t *testing.T) connector {
 	return func(kube.Options) (kubernetes.Interface, kube.Cluster, error) {
 		t.Fatal("connect called")
 		return nil, kube.Cluster{}, nil
+	}
+}
+
+func TestLab04StdioAllowSanitizedEnv(t *testing.T) {
+	const canary = "canary-secret-lab04-do-not-log"
+	t.Setenv("GEMINI_API_KEY", canary)
+	t.Setenv("MCP_XRAY_TOKEN", canary)
+	t.Setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "gh-read-token")
+	t.Setenv("SSL_CERT_FILE", "/etc/alwayson/certs/ca-certificates.crt")
+	t.Setenv("UNRELATED_SECRET", canary)
+
+	cfg := config.Default()
+	cfg.Lab04PodMCP = true
+	cfg.MCPServers = []config.MCPServer{
+		{Name: "k8s", Command: config.Lab04K8sCommand()},
+		{Name: "github", Command: config.Lab04GitHubCommand()},
+	}
+	allow := lab04StdioAllow(cfg)
+	if len(allow) != 2 {
+		t.Fatalf("allow = %+v", allow)
+	}
+	k8sEnv := strings.Join(allow[0].Env, "\n")
+	ghEnv := strings.Join(allow[1].Env, "\n")
+	for _, env := range []string{k8sEnv, ghEnv} {
+		if strings.Contains(env, canary) || strings.Contains(env, "GEMINI") || strings.Contains(env, "MCP_XRAY") {
+			t.Fatalf("child env inherited unrelated secrets: %q", env)
+		}
+	}
+	if !strings.Contains(k8sEnv, "KUBECONFIG=/etc/alwayson/kubeconfig") {
+		t.Fatalf("k8s env = %q", k8sEnv)
+	}
+	if !strings.Contains(ghEnv, "GITHUB_PERSONAL_ACCESS_TOKEN=gh-read-token") {
+		t.Fatalf("github env = %q", ghEnv)
+	}
+	if lab04StdioAllow(config.Default()) != nil {
+		t.Fatal("default-off must not install stdio allow entries")
+	}
+}
+
+func TestHelpOmitsSecretCanaries(t *testing.T) {
+	const canary = "canary-secret-lab04-help"
+	t.Setenv("GEMINI_API_KEY", canary)
+	t.Setenv("MCP_XRAY_TOKEN", canary)
+	t.Setenv("GITHUB_PERSONAL_ACCESS_TOKEN", canary)
+	var stderr bytes.Buffer
+	code := run(context.Background(), []string{"--help"}, &stderr, failIfCalled(t))
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	out := stderr.String()
+	if strings.Contains(out, canary) {
+		t.Fatal("help echoed a secret canary")
+	}
+	if !strings.Contains(out, "lab04-pod-mcp") {
+		t.Fatalf("help missing lab04-pod-mcp: %s", out)
 	}
 }
 

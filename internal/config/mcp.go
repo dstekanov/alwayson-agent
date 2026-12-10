@@ -5,8 +5,23 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
+)
+
+// Exact Lab 04 Pod stdio commands. Accepted only when --lab04-pod-mcp is set.
+var (
+	lab04K8sCommand = []string{
+		"/usr/local/bin/kubernetes-mcp-server",
+		"--config",
+		"/etc/alwayson/k8s-mcp.toml",
+	}
+	lab04GitHubCommand = []string{
+		"/usr/local/bin/github-mcp-server",
+		"stdio",
+		"--read-only",
+	}
 )
 
 // MCPServer is one --mcp-server value after validation.
@@ -66,7 +81,7 @@ func (c Config) HeaderValues(server, key string) []string {
 }
 
 func (c *Config) validateMCP() error {
-	servers, err := parseServers(c.serverArgs)
+	servers, err := parseServers(c.serverArgs, c.Lab04PodMCP)
 	if err != nil {
 		return err
 	}
@@ -115,11 +130,11 @@ func (c Config) AllowMap() map[string][]string {
 	return out
 }
 
-func parseServers(raw []string) ([]MCPServer, error) {
+func parseServers(raw []string, lab04 bool) ([]MCPServer, error) {
 	seen := map[string]bool{}
 	out := make([]MCPServer, 0, len(raw))
 	for _, item := range raw {
-		server, err := parseMCPServer(item)
+		server, err := parseMCPServer(item, lab04)
 		if err != nil {
 			return nil, err
 		}
@@ -132,7 +147,7 @@ func parseServers(raw []string) ([]MCPServer, error) {
 	return out, nil
 }
 
-func parseMCPServer(s string) (MCPServer, error) {
+func parseMCPServer(s string, lab04 bool) (MCPServer, error) {
 	s = strings.TrimSpace(s)
 	name, rest, ok := strings.Cut(s, "=")
 	name = strings.TrimSpace(name)
@@ -142,10 +157,15 @@ func parseMCPServer(s string) (MCPServer, error) {
 	}
 	if strings.HasPrefix(rest, "cmd:") {
 		fields := strings.Fields(strings.TrimPrefix(rest, "cmd:"))
-		if len(fields) != 2 || fields[1] != "mcp-stdio" || !safeCommandPath(fields[0]) {
-			return MCPServer{}, fmt.Errorf("invalid --mcp-server stdio command (want name=cmd:<binary> mcp-stdio)")
+		if isSelfStdioCommand(fields) {
+			return MCPServer{Name: name, Command: fields}, nil
 		}
-		return MCPServer{Name: name, Command: fields}, nil
+		if lab04 {
+			if cmd, ok := matchLab04StdioCommand(name, fields); ok {
+				return MCPServer{Name: name, Command: cmd}, nil
+			}
+		}
+		return MCPServer{}, fmt.Errorf("invalid --mcp-server stdio command (want name=cmd:<binary> mcp-stdio)")
 	}
 	u, err := url.Parse(rest)
 	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -441,6 +461,36 @@ func safeCommandPath(path string) bool {
 		return false
 	}
 	return true
+}
+
+func isSelfStdioCommand(fields []string) bool {
+	return len(fields) == 2 && fields[1] == "mcp-stdio" && safeCommandPath(fields[0])
+}
+
+func matchLab04StdioCommand(name string, fields []string) ([]string, bool) {
+	var want []string
+	switch name {
+	case "k8s":
+		want = lab04K8sCommand
+	case "github":
+		want = lab04GitHubCommand
+	default:
+		return nil, false
+	}
+	if !slices.Equal(fields, want) {
+		return nil, false
+	}
+	return append([]string(nil), fields...), true
+}
+
+// Lab04K8sCommand returns the exact approved kubernetes stdio argv when --lab04-pod-mcp is on.
+func Lab04K8sCommand() []string {
+	return append([]string(nil), lab04K8sCommand...)
+}
+
+// Lab04GitHubCommand returns the exact approved github stdio argv when --lab04-pod-mcp is on.
+func Lab04GitHubCommand() []string {
+	return append([]string(nil), lab04GitHubCommand...)
 }
 
 func credentialHeader(key string) bool {

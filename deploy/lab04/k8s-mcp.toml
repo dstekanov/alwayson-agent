@@ -1,0 +1,10 @@
+# kubernetes-mcp-server (v0.1.3): read-only tools only.
+# Cluster access is enforced by the Pod ServiceAccount RBAC and by
+# --mcp-allow-tools on alwayson. read_only is a guardrail, not the boundary.
+read_only = true
+toolsets = ["core"]
+
+[[denied_resources]]
+group = ""
+version = "v1"
+kind = "Secret"
