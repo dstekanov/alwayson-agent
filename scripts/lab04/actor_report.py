@@ -190,9 +190,12 @@ def summarize_events(text: str) -> dict:
         message = message_m.group(1).strip() if message_m else ""
         name = name_m.group(1).strip() if name_m else ""
         if "lab04-03a-fresh" in message or "lab04-03a-fresh" in name or "lab04-03a-fresh" in block:
-            markers.append(name or message[:120] or "marker")
-    # Also catch marker if events were listed without InvolvedObject split.
-    if not markers and "lab04-03a-fresh" in text:
+            hit = next(
+                (m for m in re.findall(r"lab04-03a-fresh-[0-9T:-]+", message + " " + name + " " + block)),
+                message[:120] or name or "marker",
+            )
+            markers.append(hit)
+    if "lab04-03a-fresh" in text:
         for m in re.findall(r"lab04-03a-fresh-[0-9T:-]+", text):
             markers.append(m)
     return {"count": count, "reasons": reasons, "fresh_markers": sorted(set(markers))[:10]}
