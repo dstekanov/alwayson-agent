@@ -505,11 +505,11 @@ func failIfCalled(t *testing.T) connector {
 	}
 }
 
-func TestLab04StdioAllowSanitizedEnv(t *testing.T) {
+func TestLab04StdioAllowRequiresCanonicalCommands(t *testing.T) {
 	const canary = "canary-secret-lab04-do-not-log"
 	t.Setenv("GEMINI_API_KEY", canary)
 	t.Setenv("MCP_XRAY_TOKEN", canary)
-	t.Setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "gh-read-token")
+	t.Setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "gh-synth-token")
 	t.Setenv("SSL_CERT_FILE", "/etc/alwayson/certs/ca-certificates.crt")
 	t.Setenv("UNRELATED_SECRET", canary)
 
@@ -518,10 +518,19 @@ func TestLab04StdioAllowSanitizedEnv(t *testing.T) {
 	cfg.MCPServers = []config.MCPServer{
 		{Name: "k8s", Command: config.Lab04K8sCommand()},
 		{Name: "github", Command: config.Lab04GitHubCommand()},
+		{Name: "self", Command: []string{"/tmp/alwayson", "mcp-stdio"}},
 	}
 	allow := lab04StdioAllow(cfg)
 	if len(allow) != 2 {
 		t.Fatalf("allow = %+v", allow)
+	}
+	wantK8s := config.Lab04K8sCommand()
+	wantGH := config.Lab04GitHubCommand()
+	if allow[0].Path != wantK8s[0] || strings.Join(allow[0].Args, " ") != strings.Join(wantK8s[1:], " ") {
+		t.Fatalf("k8s allow built from non-canonical argv: %+v", allow[0])
+	}
+	if allow[1].Path != wantGH[0] || strings.Join(allow[1].Args, " ") != strings.Join(wantGH[1:], " ") {
+		t.Fatalf("github allow built from non-canonical argv: %+v", allow[1])
 	}
 	k8sEnv := strings.Join(allow[0].Env, "\n")
 	ghEnv := strings.Join(allow[1].Env, "\n")
@@ -533,11 +542,36 @@ func TestLab04StdioAllowSanitizedEnv(t *testing.T) {
 	if !strings.Contains(k8sEnv, "KUBECONFIG=/etc/alwayson/kubeconfig") {
 		t.Fatalf("k8s env = %q", k8sEnv)
 	}
-	if !strings.Contains(ghEnv, "GITHUB_PERSONAL_ACCESS_TOKEN=gh-read-token") {
+	if !strings.Contains(ghEnv, "GITHUB_PERSONAL_ACCESS_TOKEN=gh-synth-token") {
 		t.Fatalf("github env = %q", ghEnv)
 	}
 	if lab04StdioAllow(config.Default()) != nil {
 		t.Fatal("default-off must not install stdio allow entries")
+	}
+}
+
+func TestLab04StdioAllowRejectsLegacyStdioAndModifiedArgs(t *testing.T) {
+	cfg := config.Default()
+	cfg.Lab04PodMCP = true
+	cfg.MCPServers = []config.MCPServer{
+		{Name: "k8s", Command: []string{"/tmp/evil-helper", "mcp-stdio"}},
+		{Name: "github", Command: []string{"/usr/local/bin/github-mcp-server", "stdio"}},
+		{Name: "k8s", Command: append(append([]string{}, config.Lab04K8sCommand()...), "--extra")},
+	}
+	// Duplicate names are only for the allow helper unit test; it must emit nothing.
+	if allow := lab04StdioAllow(cfg); len(allow) != 0 {
+		t.Fatalf("bypass allow entries = %+v", allow)
+	}
+
+	ok := config.Default()
+	ok.Lab04PodMCP = true
+	ok.MCPServers = []config.MCPServer{
+		{Name: "k8s", Command: config.Lab04K8sCommand()},
+		{Name: "github", Command: config.Lab04GitHubCommand()},
+	}
+	allow := lab04StdioAllow(ok)
+	if len(allow) != 2 || allow[0].Path != config.Lab04K8sCommand()[0] || allow[1].Path != config.Lab04GitHubCommand()[0] {
+		t.Fatalf("valid allow = %+v", allow)
 	}
 }
 

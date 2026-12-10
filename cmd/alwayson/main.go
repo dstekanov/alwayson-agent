@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -711,27 +712,34 @@ func mcpSpecs(cfg config.Config) []mcpclient.ServerSpec {
 }
 
 // lab04StdioAllow returns exact Path/Args/Env replacements for opted-in Pod MCP
-// children. Env replaces the parent environment; it is not merged.
+// children. Entries are built only from the canonical Lab 04 command definitions
+// when the configured server name and argv match exactly. Env replaces the
+// parent environment; it is not merged.
 func lab04StdioAllow(cfg config.Config) []mcpclient.StdioCommand {
 	if !cfg.Lab04PodMCP {
 		return nil
 	}
 	var out []mcpclient.StdioCommand
 	for _, server := range cfg.MCPServers {
-		if len(server.Command) == 0 {
-			continue
-		}
 		switch server.Name {
 		case "k8s":
+			want := config.Lab04K8sCommand()
+			if !slices.Equal(server.Command, want) {
+				continue
+			}
 			out = append(out, mcpclient.StdioCommand{
-				Path: server.Command[0],
-				Args: append([]string(nil), server.Command[1:]...),
+				Path: want[0],
+				Args: append([]string(nil), want[1:]...),
 				Env:  lab04K8sEnv(),
 			})
 		case "github":
+			want := config.Lab04GitHubCommand()
+			if !slices.Equal(server.Command, want) {
+				continue
+			}
 			out = append(out, mcpclient.StdioCommand{
-				Path: server.Command[0],
-				Args: append([]string(nil), server.Command[1:]...),
+				Path: want[0],
+				Args: append([]string(nil), want[1:]...),
 				Env:  lab04GitHubEnv(),
 			})
 		}

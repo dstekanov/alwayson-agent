@@ -157,6 +157,14 @@ func parseMCPServer(s string, lab04 bool) (MCPServer, error) {
 	}
 	if strings.HasPrefix(rest, "cmd:") {
 		fields := strings.Fields(strings.TrimPrefix(rest, "cmd:"))
+		// With --lab04-pod-mcp, k8s and github accept only the exact Pod commands.
+		// Legacy mcp-stdio under those names is rejected so it cannot bypass the allowlist.
+		if lab04 && (name == "k8s" || name == "github") {
+			if cmd, ok := matchLab04StdioCommand(name, fields); ok {
+				return MCPServer{Name: name, Command: cmd}, nil
+			}
+			return MCPServer{}, fmt.Errorf("invalid --mcp-server stdio command (want name=cmd:<binary> mcp-stdio)")
+		}
 		if isSelfStdioCommand(fields) {
 			return MCPServer{Name: name, Command: fields}, nil
 		}

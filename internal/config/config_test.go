@@ -431,6 +431,9 @@ func TestLab04PodMCPRejectedWithoutFlagAndAlteredArgs(t *testing.T) {
 		{"--lab04-pod-mcp", "--mcp-server=github=cmd:/usr/local/bin/github-mcp-server stdio --read-only --toolsets repos", "--mcp-github-owner=google/ax"},
 		{"--lab04-pod-mcp", "--mcp-server=gh=cmd:/usr/local/bin/github-mcp-server stdio --read-only", "--mcp-github-owner=google/ax"},
 		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/bin/sh -c id"},
+		// Legacy mcp-stdio under k8s/github names must not bypass the Lab 04 allowlist.
+		{"--lab04-pod-mcp", "--mcp-server=k8s=cmd:/tmp/evil-helper mcp-stdio"},
+		{"--lab04-pod-mcp", "--mcp-server=github=cmd:/tmp/evil-helper mcp-stdio", "--mcp-github-owner=google/ax"},
 	}
 	for _, args := range cases {
 		fs := flag.NewFlagSet("alwayson", flag.ContinueOnError)
@@ -444,6 +447,25 @@ func TestLab04PodMCPRejectedWithoutFlagAndAlteredArgs(t *testing.T) {
 		if err == nil {
 			t.Fatalf("accepted %#v", args)
 		}
+	}
+}
+
+func TestLab04PodMCPPreservesSelfStdioUnderOtherNames(t *testing.T) {
+	fs := flag.NewFlagSet("alwayson", flag.ContinueOnError)
+	cfg := Default()
+	cfg.AddFlags(fs)
+	err := fs.Parse([]string{
+		"--lab04-pod-mcp",
+		"--mcp-server=self=cmd:/tmp/alwayson mcp-stdio",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.MCPServers) != 1 || cfg.MCPServers[0].Command[1] != "mcp-stdio" {
+		t.Fatalf("self stdio = %+v", cfg.MCPServers)
 	}
 }
 

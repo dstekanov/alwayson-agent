@@ -12,15 +12,20 @@ owner-authorized abox (`kind-abox`). This is not the instructor chart image.
 
 ## Build (after committing source)
 
+Use a **clean git archive** of the exact commit as the Docker build context.
+Do not pass the working tree: that would include `.git`, untracked files and
+local secrets (for example `.env`). The helper scripts this:
+
 ```bash
-SOURCE_COMMIT=$(git rev-parse HEAD)
-BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-# Match kind node arch (usually amd64 on Codespaces).
-docker build -f deploy/lab04/Dockerfile \
-  --platform linux/amd64 \
-  --build-arg SOURCE_COMMIT="$SOURCE_COMMIT" \
-  --build-arg BUILD_DATE="$BUILD_DATE" \
-  -t "alwayson-lab04:${SOURCE_COMMIT}" .
+SOURCE_COMMIT=$(git rev-parse HEAD)   # must match the commit baked into -ldflags
+bash deploy/lab04/build-image.sh
+# Equivalent:
+# git archive --format=tar "$SOURCE_COMMIT" | docker build \
+#   -f <(git show "$SOURCE_COMMIT:deploy/lab04/Dockerfile") \
+#   --platform linux/amd64 \
+#   --build-arg SOURCE_COMMIT="$SOURCE_COMMIT" \
+#   --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+#   -t "alwayson-lab04:${SOURCE_COMMIT}" -
 kind load docker-image "alwayson-lab04:${SOURCE_COMMIT}" --name abox
 ```
 
@@ -58,6 +63,9 @@ kubectl --context kind-abox -n lab04-alwayson create secret generic lab04-github
 Initialize `mem.lab04-pod` once, seed chat/reflection prompts, import a synthetic
 catalog with a matching embedder fingerprint, and set `--xray-map` to that catalog
 name (replace `XRAY_CATALOG_MAP_PLACEHOLDER` in `deployment.yaml`).
+
+The Deployment enables `--reflection` with `--reflection-model=gemini-3-flash-preview`.
+Do not exercise provider calls until an owner-authorized `lab04-gemini` Secret exists.
 
 ## Deploy
 

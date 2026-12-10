@@ -1,11 +1,9 @@
 # Lab 04 image: our alwayson binary + pinned stdio MCP servers.
 # Reference only for layout: abox alwayson/image at e5ee3968 (not their binary).
-# Build from repository root:
-#   SOURCE_COMMIT=$(git rev-parse HEAD)
-#   docker build -f deploy/lab04/Dockerfile \
-#     --build-arg SOURCE_COMMIT=$SOURCE_COMMIT \
-#     --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
-#     -t alwayson-lab04:$SOURCE_COMMIT .
+#
+# Build context MUST be a clean git archive of the exact SOURCE_COMMIT.
+# Do not pass the working tree (secrets, untracked files, .git).
+# See deploy/lab04/README.md and deploy/lab04/build-image.sh.
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
 ARG TARGETOS TARGETARCH

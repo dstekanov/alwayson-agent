@@ -51,8 +51,12 @@ spec:
             - --mcp-github-owner=triageagent-dev/alwayson
             - --xray-memory-map=mem.lab04-pod
             - --xray-map=XRAY_CATALOG_MAP_PLACEHOLDER
+            - --reflection
+            - --reflection-model=gemini-3-flash-preview
             - --chat-prompt-seed=/etc/alwayson/prompts/chat-system-prompt.md
             - --reflection-prompt-seed=/etc/alwayson/prompts/reflection-system-prompt.md
+            # Reflection is enabled for the authorized live profile. Do not run
+            # provider calls until GEMINI_API_KEY is present via lab04-gemini.
           env:
             - name: HOME
               value: /tmp

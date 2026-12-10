@@ -2073,3 +2073,18 @@ Added default-off `--lab04-pod-mcp` so config accepts only the exact Pod stdio c
 ### Limitations
 
 01A cluster evidence, kind image load, X-Ray tenant `lab04-pod`, RBAC can-i on live SA, and through-agent MCP tool calls remain pending an authorized Lab 04 environment.
+
+## Lab 04 — Prompt 01B corrective (orchestrator review of 37e63d7)
+
+Date: 2026-12-09
+
+### Fixes
+
+- `TestApprovedTextIgnoresAttackerHashAttribute` uses synthetic versioned fixture `test-attack-hash-1` (no production prompt coupling).
+- F-L04-01: `lab04StdioAllow` requires exact equality with canonical `Lab04K8sCommand`/`Lab04GitHubCommand` and builds Path/Args from those definitions; config rejects legacy `mcp-stdio` under `k8s`/`github` when `--lab04-pod-mcp` is on.
+- F-L04-02: Deployment enables `--reflection` and `--reflection-model=gemini-3-flash-preview` (no unauthorized provider calls).
+- F-L04-03: Image build uses `git archive` of the exact commit via `deploy/lab04/build-image.sh`.
+
+### Verification
+
+`go test -race ./...` exit 0; `go vet ./...` exit 0; `make build` exit 0.

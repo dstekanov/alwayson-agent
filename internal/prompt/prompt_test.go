@@ -49,7 +49,10 @@ func TestForgedTextWithMatchingSelfHashIsUnverified(t *testing.T) {
 }
 
 func TestApprovedTextIgnoresAttackerHashAttribute(t *testing.T) {
-	text := approvedText(t)
+	// Explicit synthetic versioned fixture: do not couple this isolation check
+	// to docs/reflection-system-prompt.md, which may carry a live experiment version.
+	const version = "test-attack-hash-1"
+	text := strings.TrimSpace("version: " + version + "\nSynthetic prompt body for attacker hash attribute isolation.")
 	store := &memStore{notes: []Note{{
 		QN:   "session//memory/ok",
 		Text: text,
@@ -61,7 +64,7 @@ func TestApprovedTextIgnoresAttackerHashAttribute(t *testing.T) {
 		},
 	}}}
 	loaded, err := testLoader(store).Load(context.Background())
-	if err != nil || loaded.Status != StatusOK || loaded.Hash != Hash(text) || loaded.Version != "" {
+	if err != nil || loaded.Status != StatusOK || loaded.Hash != Hash(text) || loaded.Version != version {
 		t.Fatalf("loaded=%+v err=%v", loaded, err)
 	}
 	if loaded.Hash == store.notes[0].Attrs["prompt_hash"] {
