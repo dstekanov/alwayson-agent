@@ -4,12 +4,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.ax/bin:$PATH"
-ctx=kind-abox
+ctx="${KUBE_CONTEXT:-kind-abox}"
 command -v kubectl >/dev/null
 command -v ax >/dev/null
 command -v python3 >/dev/null
-if [[ "$(kubectl config current-context)" != "$ctx" ]]; then
-  echo 'Refusing: select kind-abox first.' >&2
+# Use --context only; do not change the owner's current kubectl context.
+if ! kubectl --context "$ctx" get ns lab04-alwayson >/dev/null 2>&1; then
+  echo "Refusing: cannot reach context $ctx / namespace lab04-alwayson." >&2
   exit 1
 fi
 name="${LAB04_ACTOR_TASK_NAME:-lab04-actor-$(date -u +%Y%m%d-%H%M%S)}"

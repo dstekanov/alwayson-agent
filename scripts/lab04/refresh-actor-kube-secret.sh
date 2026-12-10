@@ -5,8 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ctx="${KUBE_CONTEXT:-kind-abox}"
 duration="${LAB04_ACTOR_TOKEN_DURATION:-1h}"
-if [[ "$(kubectl config current-context)" != "$ctx" ]]; then
-  echo "Refusing: select $ctx first." >&2
+# Use --context only; do not change the owner's current kubectl context.
+if ! kubectl --context "$ctx" get ns lab04-alwayson >/dev/null 2>&1; then
+  echo "Refusing: cannot reach context $ctx / namespace lab04-alwayson." >&2
   exit 1
 fi
 

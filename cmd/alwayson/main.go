@@ -442,13 +442,17 @@ func prepareSurface(ctx context.Context, cfg config.Config, log zerolog.Logger, 
 		}
 		if cfg.Chat && gen != nil && loader != nil {
 			engine = &chat.Engine{Model: gen, Name: cfg.ChatModel, Tools: chatTools, Prompts: loader, Usage: meter, Log: log}
-			if os.Getenv("ALWAYSON_LAB04_AX") == "1" {
-				if scheduler, err := lab04.New(ctx, kubeContext, cfg.Kubeconfig); err != nil {
-					log.Warn().Err(err).Msg("Lab 04 scheduler disabled")
-				} else {
-					engine.OperatorCommand = scheduler.Command
-					log.Info().Msg("Lab 04 operator scheduler enabled")
-				}
+		}
+		// Lab 04 host scheduler: operator phrases work even when Gemini/X-Ray chat is unavailable.
+		if os.Getenv("ALWAYSON_LAB04_AX") == "1" {
+			if engine == nil {
+				engine = &chat.Engine{Log: log}
+			}
+			if scheduler, err := lab04.New(ctx, kubeContext, cfg.Kubeconfig); err != nil {
+				log.Warn().Err(err).Msg("Lab 04 scheduler disabled")
+			} else {
+				engine.OperatorCommand = scheduler.Command
+				log.Info().Msg("Lab 04 operator scheduler enabled")
 			}
 		}
 		if cfg.Voice && gen != nil && engine != nil {

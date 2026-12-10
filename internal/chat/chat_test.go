@@ -379,6 +379,35 @@ func TestCancelDoesNotEmitDone(t *testing.T) {
 	}
 }
 
+func TestOperatorCommandBeforeModel(t *testing.T) {
+	model := &scriptModel{}
+	engine := &Engine{
+		Model: model,
+		Name:  "gemini-3-flash-preview",
+		Tools: &memTools{},
+		Prompts: okPrompt{},
+		Log:   zerolog.Nop(),
+		OperatorCommand: func(input string) (string, bool) {
+			if input == "cluster report status" {
+				return "completed: actor report", true
+			}
+			return "", false
+		},
+	}
+	var got Event
+	if err := engine.Run(context.Background(), []Message{{Role: "user", Text: "cluster report status"}}, func(ev Event) error {
+		if ev.Type == "text" {
+			got = ev
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != 0 || got.Text != "completed: actor report" {
+		t.Fatalf("calls=%d event=%+v", model.calls, got)
+	}
+}
+
 func TestChatCapStopsBeforeGenerate(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	tr := usage.New(usage.Config{Defaults: usage.Limit{RPM: 1}, Now: func() time.Time { return now }, Log: zerolog.Nop()})

@@ -98,18 +98,11 @@ var errNotConfigured = errors.New("chat is not configured")
 
 // Run streams tool, text, done, or error events.
 // The model is not called when the prompt is not the approved note.
+// OperatorCommand is checked first so Lab 04 host scheduling works without
+// requiring Gemini/X-Ray for the exact operator phrases.
 func (e *Engine) Run(ctx context.Context, messages []Message, emit func(Event) error) error {
-	if e == nil || e.Model == nil || e.Tools == nil || e.Prompts == nil {
+	if e == nil {
 		return emit(Event{Type: "error", Text: "chat is not configured"})
-	}
-	loaded, err := e.Prompts.Load(ctx)
-	if err != nil || loaded.Status != prompt.StatusOK || strings.TrimSpace(loaded.Text) == "" {
-		status := string(loaded.Status)
-		if status == "" {
-			status = "missing"
-		}
-		e.Log.Warn().Str("component", "chat").Str("prompt_status", status).Msg("chat prompt was not verified")
-		return emit(Event{Type: "error", Text: "chat prompt is " + status})
 	}
 	if e.OperatorCommand != nil && len(messages) > 0 {
 		last := messages[len(messages)-1]
@@ -121,6 +114,18 @@ func (e *Engine) Run(ctx context.Context, messages []Message, emit func(Event) e
 				return emit(Event{Type: "done"})
 			}
 		}
+	}
+	if e.Model == nil || e.Tools == nil || e.Prompts == nil {
+		return emit(Event{Type: "error", Text: "chat is not configured"})
+	}
+	loaded, err := e.Prompts.Load(ctx)
+	if err != nil || loaded.Status != prompt.StatusOK || strings.TrimSpace(loaded.Text) == "" {
+		status := string(loaded.Status)
+		if status == "" {
+			status = "missing"
+		}
+		e.Log.Warn().Str("component", "chat").Str("prompt_status", status).Msg("chat prompt was not verified")
+		return emit(Event{Type: "error", Text: "chat prompt is " + status})
 	}
 	turns := history(messages)
 	if len(turns) == 0 {
