@@ -2106,3 +2106,9 @@ Codespaces machines for the repo are available (`basicLinux32gb`, `standardLinux
 ### Verification
 
 `go test -race ./...` exit 0; `go vet ./...` exit 0; `make build` exit 0.
+
+## Lab 04 — Prompt 03A MAX Actor Execution Proof
+
+Date: 2026-12-10
+
+AX Task `lab04-actor-20261210-202747` on public `python:3.12-slim@sha256:4a68d316…` with abox `AX_RUNNER_VOLUME_IMAGE` fetched pinned `kubernetes-mcp-server` v0.1.3 inside the sandbox, used scoped `lab04-alwayson` token + Gateway tlsPassthrough, and wrote `/workspace/cluster-report.json` (`source=ax-actor-kubernetes-mcp`, sha256 `240ec4f7…`) including fresh Event marker `lab04-03a-fresh-20261210-202747`. No host `CLUSTER_REPORT` env. Scheduling/booking not implemented. Evidence: `docs/lab04/actor-execution-proof.md`.
