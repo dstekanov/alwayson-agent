@@ -3,7 +3,7 @@
 Date: 2026-12-10  
 Branch: `lab04/ax`  
 Base: `9d31674`  
-Implementation HEAD: (see RESULT)
+Implementation HEAD: `f3a75df654dab19fe58b348b4c3c6a396c638d01`
 
 ## Findings addressed
 
