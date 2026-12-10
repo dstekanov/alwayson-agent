@@ -28,6 +28,10 @@ RUN apk add --no-cache ca-certificates wget \
 COPY --from=build /alwayson /usr/local/bin/alwayson
 COPY --from=github /server/github-mcp-server /usr/local/bin/github-mcp-server
 COPY --from=kubernetes /app/kubernetes-mcp-server /usr/local/bin/kubernetes-mcp-server
+# COPY --chmod=0644 into a new path can leave the parent dir mode 0644 (no +x),
+# which blocks non-root traversal. Create traversable dirs first.
+RUN mkdir -p /etc/alwayson/prompts \
+    && chmod 0755 /etc/alwayson /etc/alwayson/prompts
 COPY --chmod=0644 deploy/lab04/k8s-mcp.toml /etc/alwayson/k8s-mcp.toml
 COPY --chmod=0644 docs/chat-system-prompt.md /etc/alwayson/prompts/chat-system-prompt.md
 COPY --chmod=0644 docs/reflection-system-prompt.md /etc/alwayson/prompts/reflection-system-prompt.md

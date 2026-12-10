@@ -36,7 +36,7 @@ spec:
           imagePullPolicy: Never
           args:
             - --log-format=json
-            - --kubeconfig=/etc/alwayson/kubeconfig
+            - --kubeconfig=/etc/alwayson/kube/kubeconfig
             - --context=lab04-abox
             - --workspace=lab04-abox
             - --lab04-pod-mcp
@@ -63,7 +63,7 @@ spec:
             - name: SSL_CERT_FILE
               value: /etc/alwayson/certs/ca-certificates.crt
             - name: KUBECONFIG
-              value: /etc/alwayson/kubeconfig
+              value: /etc/alwayson/kube/kubeconfig
             - name: MCP_XRAY_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -116,8 +116,8 @@ spec:
             - name: tmp
               mountPath: /tmp
             - name: kubeconfig
-              mountPath: /etc/alwayson/kubeconfig
-              subPath: kubeconfig
+              # Directory mount (not subPath): uid 65532 must be able to stat the file.
+              mountPath: /etc/alwayson/kube
               readOnly: true
             - name: egress-ca
               mountPath: /etc/alwayson/certs
@@ -128,9 +128,11 @@ spec:
         - name: kubeconfig
           configMap:
             name: lab04-kubeconfig
+            defaultMode: 0444
         - name: egress-ca
           configMap:
             name: lab04-egress-ca
+            defaultMode: 0444
             items:
               - key: ca-certificates.crt
                 path: ca-certificates.crt
