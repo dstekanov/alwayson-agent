@@ -3,7 +3,7 @@
 Date: 2026-12-10  
 Branch: `lab04/ax`  
 Base: `04fa85e`  
-Evidence HEAD: (see RESULT)
+Evidence HEAD: `57e0ea81a9c2a675d6c50bee6c140df1e441dd68`
 
 ## Scope (owner-approved)
 
@@ -37,6 +37,7 @@ Helpers: `scripts/lab04/patch-egress-ca-bundle.sh`, `restart-atenet-egress.sh`, 
 | Check | Result |
 |---|---|
 | Task | `lab04-actor-20261210-211311` |
+| Actor UID | `5ebebbf9-9027-48e0-8d4a-fdcc1bdfbd49` |
 | `KUBE_TOKEN` | `replaced-by-egress` |
 | JWT in Task | **false** |
 | `KUBE_CA_DATA` in Task | **absent** |
