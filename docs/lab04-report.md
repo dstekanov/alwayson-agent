@@ -1,124 +1,85 @@
 # Lab 04 — AX and Agent Substrate
 
-**Status: implementation candidate; NOT ready for submission.**  
-Base: Lab 03 accepted branch at 38d2e53861999ea79a2d7eaf5d4aee4c0e582afb.  
-New branch: lab04/ax. Existing Lab 03 cluster and memory remain untouched.
+**Status: required assignment and functional MAX accepted for course submission, with limitations.**  
+Date: December 10, 2026  
+Branch: `lab04/ax`  
+Lab 03 base: `38d2e53861999ea79a2d7eaf5d4aee4c0e582afb`  
+Final live evidence: [`6ef0a1b`](https://github.com/dstekanov/alwayson-agent/commit/6ef0a1b1a2105de2b0803d882c3fc73e93411547)
 
-## Lecture alignment update — 2026-12-09
+The Lab 03 environment was kept separate. This report supersedes the initial P0 prototype instructions. The live observations below are reported by the lab operator; repository source and committed evidence were reviewed separately, not independently rerun. Instructor submission and grading are not confirmed.
 
-See [revised architecture decisions](lab04/architecture-decisions.md). This runbook documents P0 only: host process and in-memory fixed-command scheduler are diagnostic prototypes, not the final in-cluster deployment or delegated actor/booking/delivery acceptance. Prioritize P1 before claiming MAX. Lab 03 remains submitted and untouched.
+## Assignment results
 
-## Evidence and limitations
-
-| Assignment | Status |
+| Assignment | Outcome and evidence |
 |---|---|
-| abox with AX | Instructor branch configuration reviewed; live deploy not run in this environment |
-| Always-on X-Ray, K8s and GitHub MCP | Launch/provision/probe scripts committed; live connections not checked |
-| AX and AX Studio | Documentation and pinned sample reviewed; UI not opened |
-| Sample sandbox and lifecycle | Manifest and suspend/resume workspace persistence experiment committed; live experiment not run |
-| MAX: delayed cluster report | Scheduler and explicit chat operator command implemented; isolated Go race tests passed; full repo build and AX runtime unverified |
+| Deploy abox; connect Always-on to X-Ray, Kubernetes and GitHub MCP | Accepted for the exercised core path. Dedicated Lab 04 Codespace, three KinD nodes, abox OCI 1.0.8, AX v0.4.0-rc.2 and X-Ray v2.12.0. Own non-root Pod connected to all three MCP servers; real calls and synthetic X-Ray memory write/readback reported. [Pod integration commit e4b70e9](https://github.com/dstekanov/alwayson-agent/commit/e4b70e9d69d209da43dc36415b09eb0526a68a00). EGO remained degraded. |
+| Explore AX and AX Studio | AX CLI, Studio API and controller/worker inventory exercised in existing abox; [lifecycle report](lab04/ax-lifecycle-report.md). |
+| Run sample sandbox and explore lifecycle | Accepted. Initial private GCR image denied anonymous pull. Public digest-pinned Python image plus configured AX Runner Volume enabled apply, resume, suspend and resume. Exact workspace file and SHA-256 survived; not a claim of process/RAM persistence. [Prompt 02B evidence](https://github.com/dstekanov/alwayson-agent/blob/b20d2bb5c5be30481c57d7dcead59aef0b997f09/docs/lab04/ax-lifecycle-report.md#5-prompt-02b--sandbox-runner-corrective-pass). |
+| MAX: plan a cluster report in five minutes and execute it via actor | Functional PASS. A separate opt-in host-side Always-on process booked the report, waited five minutes, dispatched a real AX Task, read the actor-produced result and returned it through chat status. [Prompt 03B report](lab04/prompt-03b-scheduled-report.md). |
 
-The isolated scheduler tests ran with Go 1.23.2 using only the standard library:
-```bash
-GO111MODULE=off go test -race -count=1 -v scheduler.go scheduler_test.go
-```
-Three tests passed (delayed submission and duplicate guard, cancellation, report/manifest encoding). Both committed file blob hashes match the locally tested files. This is not a whole-repo Go 1.27.4 build, and no cluster was accessible. No model calls or real sandbox were executed.
+## Architecture
 
-## 1. Fresh lab environment
-
-Use a dedicated 4-core / 16 GB Codespace or equivalent disposable Linux host with Docker. Do not reuse or delete the Lab 03 Codespace or change its kubeconfig. Check compute quota before creating another Codespace. The instructor setup installs tools, writes host configuration and starts Studio; review its scripts before running.
-
-```bash
-git clone -b feat/ax-studio https://github.com/den-vasyliev/abox.git abox-lab04
-cd abox-lab04
-git rev-parse HEAD
-# Inspect bootstrap/variables.tf, scripts/setup.sh, scripts/seed.sh, scripts/ax.sh.
-# The inspected branch follows releases-ax-studio by default.
-make run
-export PATH="$HOME/.ax/bin:$PATH"
-kubectl config current-context
-# Expected kind-abox. Record actual Flux revision and images.
+```mermaid
+flowchart TD
+    U["Private chat: cluster report in 5 min"] --> S["Host-side Always-on / scheduler"]
+    S --> B["In-memory booking; due = +300 seconds"]
+    B --> A["AX CLI / Server at due time"]
+    A --> T["Agent Substrate Actor"]
+    T --> R["AX Runner → Python collector → K8s MCP"]
+    R --> G["Egress Gateway: credential injection"]
+    G --> K["Kubernetes API"]
+    R --> F["/workspace/RESULT.json + cluster-report.json"]
+    F --> S
+    S --> C["Chat: cluster report status"]
 ```
 
-Use the instructor's published OCI bundle. Do not publish tags or push upstream. If EGO or another Helm release fails, inspect the actual deployed version; do not blindly reuse Lab 03's digest-specific repair.
+The accepted in-cluster Always-on Pod is separate; it connects to X-Ray and scoped K8s/GitHub MCP. It does not receive new scheduling or cluster-admin privileges. X-Ray semantic memory is distinct from the scheduler's operational state and the actor workspace.
 
-Studio is already started by make run. If necessary run make studio from abox, not standalone ax-studio and not ax install. The latter can fail because the cluster uses agentgateway instead of the expected Envoy router. Keep the forwarded UI port private.
+## MAX live experiment
 
-## 2. Our Always-on Agent
+Task: `lab04-sched-20261210-220247`.
 
-Checkout lab04/ax in the same disposable host. We deliberately run our agent as a host Go process against kind-abox, preserving its existing loopback-only MCP policy. The instructor's packaged Deployment and ATE Task are separate reference implementations, not proof that our binary is deployed in an actor. Do not substitute their image for ours in evidence.
+| UTC, December 10 | Observation |
+|---|---|
+| 22:02:47 | Chat accepted booking |
+| Before due | No task found; synthetic event created |
+| 22:07:47 | Due time / dispatch started |
+| 22:07:48 | AX Task creation reported |
+| 22:07:57.499040 | Actor observation |
+| 22:08:00 | Scheduler marked completed |
+| 22:08:03 | Report retrieved in chat |
 
-```bash
-git clone -b lab04/ax https://github.com/dstekanov/alwayson-agent.git alwayson-lab04
-cd alwayson-lab04
-bash -n scripts/lab04/run.sh
-python3 -m py_compile scripts/lab04/probe.py
-go test -race ./internal/lab04
-go test -count=1 ./...
-go vet ./...
-bash scripts/lab04/run.sh preflight
-```
+The report includes marker `lab04-03a-fresh-20261210-220247`, introduced during the waiting period. This distinguishes deferred execution from delayed presentation of a precomputed report. The collector enumerated 16 namespaces, one pod in `lab04-alwayson`, and three parsed events; it is not a comprehensive cluster health assessment.
 
-Keep this X-Ray forwarding terminal open:
-```bash
-bash scripts/lab04/run.sh forward
-```
+Reported result: `status=ok`; report SHA-256 `40ce57b3851fe74018814b50421b419b39210c66abc78e6484b642bda8e38f8f`.
 
-In a different terminal, provision a fresh scoped tenant (interactive admin token; never log or paste it). This reuses the verified Lab 03 provisioning implementation with new identifiers and private file location.
-```bash
-python3 scripts/lab04/probe.py provision
-export LAB04_XRAY_TENANT=lab04-course
-export MCP_XRAY_TOKEN="$(cat "$HOME/.config/alwayson-lab04/agent-token")"
-python3 scripts/lab04/probe.py seed
-```
+Evidence: [booking](lab04/prompt-03b-samples/01-book.txt), [pre-due check](lab04/prompt-03b-samples/02-pre-due.txt), [event creation](lab04/prompt-03b-samples/03-event-create.txt), [final chat](lab04/prompt-03b-samples/05-final-chat.txt), [timestamps](lab04/prompt-03b-samples/06-timestamps.txt), [RESULT](lab04/prompt-03b-samples/RESULT.json), [report](lab04/prompt-03b-samples/cluster-report.json).
 
-Seed once only on a fresh tenant; a new X-Ray map may need its first remember before chat/reflection prompt seeding. A service catalog is a separate map. For incident analysis, import a compatible synthetic catalog using the Lab 03 procedure; do not assume a local catalog file or the memory seed registers a remote service map.
+## Engineering lessons
 
-Start the same official MCP versions previously used in Lab 02: Kubernetes MCP v0.1.3 and GitHub MCP 2.3.0, verified platform binaries. Give Kubernetes MCP a kubeconfig containing ONLY kind-abox, read_only=true, toolsets=["core"], bind_address=127.0.0.1, port=18097, and deny Secret resources. See docs/demo-runbook.md for the known flags. Confirm live configuration and read-only scope, not just a port. GitHub MCP:
-```bash
-github-mcp-server http --read-only --listen-host 127.0.0.1 --port 18096 --toolsets repos,git
-```
-Supply a least-privilege GitHub read token and Gemini key privately in the appropriate process environments. Do not print secrets or shell history.
+- **Task / Runner / Actor:** declarative execution specification, process supervisor, and isolated execution unit are different responsibilities. A task can run deterministic code rather than a second LLM.
+- **Lifecycle:** Ready/Running is not completed. The runner can remain alive after a child exits; a separate result artifact communicates execution success or failure.
+- **Credential injection:** the initial actor proof embedded a short-lived JWT in the Task; the revised task contains a placeholder, with actual authorization injected by the Gateway. HTTPS upstream failed with UnknownIssuer until the verified cluster CA was added to the existing egress bundle. [Security experiment](lab04/actor-security-contract.md), [TLS repair](lab04/tls-trust-actor-acceptance.md).
+- **Scheduling:** separate request, due time, dispatch, observation and delivery. Use fresh evidence at execution time.
+- **Tool discovery:** narrowing the GitHub MCP server's advertised tool set before discovery avoided the 64 KiB frame limit. Local routing filters alone act too late.
 
-```bash
-python3 scripts/lab04/probe.py check
-bash scripts/lab04/run.sh agent
-```
+## Reproduction and limitations
 
-The probe verifies tool discovery, missing-token denial, non-admin denial, and non-error MCP responses from K8s and GitHub; inspect result semantics separately. Open the loopback agent UI 18114 via private forwarding. Verify all three upstream sessions connected; ask it to list namespaces and read google/ax README, inspect tool trajectory. Verify both prompt seeds and readback. Capture redacted evidence; a direct probe alone does not prove calls via our agent.
+Use the existing isolated Lab 04 environment and approved private connections; do not rerun the old bootstrap against Lab 03. See the [scheduled report runbook](lab04/prompt-03b-scheduled-report.md), [sample lifecycle report](lab04/ax-lifecycle-report.md) and [architecture decisions](lab04/architecture-decisions.md). Old P0 implementation history is retained in Git history.
 
-## 3. AX sandbox and controllers
+The scope is a learning demonstration, not a production-ready scheduler:
 
-```bash
-bash scripts/lab04/run.sh sample
-```
+- Exact operator command, one in-memory booking, host-side dispatcher, status-pull chat delivery. No generalized LLM planner, restart recovery, recurring jobs or proactive push demonstrated.
+- Current scheduler reads RESULT and report but does not independently enforce the returned SHA-256, run identity or freshness. The committed experiment evidence supports the particular run; do not treat this as a production result-integrity guarantee.
+- Dedicated namespace-only actor identity is not implemented. Existing Lab 04 read-only service account and short-lived shared owned Secret are used; the refresh helper still passes the token in local command argv. Task definition uses the placeholder, not the real JWT. No production credentials or employer data should be used.
+- Gateway trust repair is lab-specific. EGO remains degraded; post-restart X-Ray regression proof and final cleanup/Codespace stop are not confirmed by the final supplied evidence.
+- Latest scheduler tests are committed; a complete final race/vet/build transcript was not supplied. No independent runtime verification was performed.
 
-The sample applies the pinned AX Task runner image from google/ax v0.4.0-rc.2, resumes it, writes a unique workspace probe through SSH, suspends, resumes, and verifies the exact persisted probe. Inspect the Task's desired state and observed state, actor and events in Studio/CLI. Record actual controller and workerpool objects with kubectl api-resources and kubectl get, not guessed resource names. Observe lifecycle transitions and compare with a normal Pod. If the CLI returns before guest SSH is ready, inspect task status and retry the failed read/write stage manually, not the full script. Do not delete an existing task automatically. Cleanup only the named disposable sample after evidence capture.
-
-## 4. MAX
-
-Enable the P0 prototype explicitly with ALWAYSON_LAB04_AX=1 bash scripts/lab04/run.sh agent. The default launch no longer enables it. Our existing chat stays read-only for the model. In the verified chat UI send the exact user command:
-```
-cluster report in 5 min
-```
-Then:
-```
-cluster report status
-```
-
-The process-owned scheduler accepts one pending/submitting report, independent of browser request cancellation. At due time it reads pod phases from the explicit kind-abox context, creates a pinned AX Task containing only aggregate counts and observation timestamp (not credentials or raw pod data), and resumes it. The actor writes /workspace/cluster-report.json. No LLM chooses arbitrary shell commands. Verify the generated task and inspect the actual file:
-```bash
-ax --context kind-abox get tasks
-ax --context kind-abox describe task <reported-task-name>
-ax --context kind-abox ssh <reported-task-name> -- cat /workspace/cluster-report.json
-```
-Compare timestamp and pod counts to the cluster at execution time. Observe that there is no task before the due time, and duplicate scheduling is rejected while pending. Capture the real lifecycle and report. Explicitly clean up the named task after collecting evidence.
-
-Limitations: a minimal pod-phase report, not a comprehensive health assessment (Running does not imply Ready); no general planner, recurring scheduler, restart durability, result delivery back to chat, automatic cleanup, or agent-driven arbitrary actor management. The sandbox runs a fixed report command rather than an independent LLM investigation. The scheduler status "submitted" is not an execution-success claim. The full integration and actual 5-minute timing remain unverified. The chat command requires the existing verified prompt and configured model, but does not call the model itself. This is a deliberately narrow opt-in implementation of the MAX example.
+No additional production-hardening task is required for this course demonstration. Potential upstream contributions are tracked separately; no upstream PR or merge is claimed.
 
 ## References
 
-- https://github.com/den-vasyliev/abox/tree/feat/ax-studio
-- https://github.com/google/ax/tree/v0.4.0-rc.2
-- https://github.com/agentexecutor/studio
-- https://codelabs.developers.google.com/codelabs/agent-substrate-nutshell
+- [Instructor abox](https://github.com/den-vasyliev/abox/tree/feat/ax-studio)
+- [AX v0.4.0-rc.2 concepts](https://github.com/google/ax/blob/v0.4.0-rc.2/docs/concepts.md)
+- [AX runner contract](https://github.com/google/ax/blob/v0.4.0-rc.2/docs/runner.md)
+- [AX Studio](https://github.com/agentexecutor/studio)
