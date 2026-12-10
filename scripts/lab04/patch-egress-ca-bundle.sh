@@ -9,7 +9,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ctx="${KUBE_CONTEXT:-kind-abox}"
 backup_dir="${LAB04_EGRESS_CA_BACKUP_DIR:-/tmp/lab04-egress-ca-backup}"
-mkdir -p "$backup_dir"
+work=/tmp/lab04-egress-ca-work
+mkdir -p "$backup_dir" "$work"
 
 if [[ "$(kubectl config current-context)" != "$ctx" ]]; then
   echo "Refusing: select $ctx first." >&2
@@ -22,29 +23,26 @@ kubectl --context "$ctx" -n ate-system get cm egress-ca-bundle -o yaml >"$backup
 echo "$backup" >"$backup_dir/LATEST_BACKUP"
 echo "backup=$backup"
 
-cluster_pem=$(kubectl --context "$ctx" get cm kube-root-ca.crt -o jsonpath='{.data.ca\.crt}')
-if [[ -z "$cluster_pem" || "$cluster_pem" != *"BEGIN CERTIFICATE"* ]]; then
+kubectl --context "$ctx" get cm kube-root-ca.crt -o jsonpath='{.data.ca\.crt}' >"$work/cluster-ca.pem"
+printf '\n' >>"$work/cluster-ca.pem"
+if ! grep -q 'BEGIN CERTIFICATE' "$work/cluster-ca.pem"; then
   echo 'failed to read verified kube-root-ca.crt' >&2
   exit 1
 fi
-# Normalize trailing newline.
-cluster_pem=$(printf '%s\n' "$cluster_pem")
-fp=$(printf '%s' "$cluster_pem" | openssl x509 -noout -fingerprint -sha256 | awk -F= '{print $2}')
-subj=$(printf '%s' "$cluster_pem" | openssl x509 -noout -subject)
+fp=$(openssl x509 -noout -fingerprint -sha256 -in "$work/cluster-ca.pem" | awk -F= '{print $2}')
+subj=$(openssl x509 -noout -subject -in "$work/cluster-ca.pem")
 echo "cluster_ca_subject=$subj"
 echo "cluster_ca_sha256=$fp"
 
-current=$(kubectl --context "$ctx" -n ate-system get cm egress-ca-bundle -o jsonpath='{.data.ca-certificates\.crt}')
-export LAB04_BUNDLE_CURRENT="$current"
-export LAB04_CLUSTER_PEM="$cluster_pem"
-export LAB04_CLUSTER_FP="$fp"
+kubectl --context "$ctx" -n ate-system get cm egress-ca-bundle \
+  -o jsonpath='{.data.ca-certificates\.crt}' >"$work/current-ca-certificates.crt"
 
-python3 - <<'PY'
-import os, re, subprocess, sys, tempfile, pathlib
-
-want = os.environ["LAB04_CLUSTER_FP"].replace(":", "").lower()
-current = os.environ["LAB04_BUNDLE_CURRENT"]
-cluster = os.environ["LAB04_CLUSTER_PEM"]
+python3 - "$work" "$fp" <<'PY'
+import pathlib, subprocess, sys
+work = pathlib.Path(sys.argv[1])
+want = sys.argv[2].replace(":", "").lower()
+current = (work / "current-ca-certificates.crt").read_text(encoding="utf-8")
+cluster = (work / "cluster-ca.pem").read_text(encoding="utf-8")
 if not cluster.endswith("\n"):
     cluster += "\n"
 
@@ -69,29 +67,29 @@ def fingerprints(pem: str):
     return fps
 
 fps = fingerprints(current)
+status_path = work / "status"
 if want in fps:
-    print(f"cluster CA already present (sha256={os.environ['LAB04_CLUSTER_FP']}); no patch")
-    pathlib.Path("/tmp/lab04-egress-ca-patched").write_text("already\n", encoding="utf-8")
-    sys.exit(0)
+    print(f"cluster CA already present (sha256={sys.argv[2]}); no patch")
+    status_path.write_text("already\n", encoding="utf-8")
+    raise SystemExit(0)
 
-marker_b = f"# BEGIN lab04-kubernetes-ca sha256={os.environ['LAB04_CLUSTER_FP']}"
+marker_b = f"# BEGIN lab04-kubernetes-ca sha256={sys.argv[2]}"
 marker_e = "# END lab04-kubernetes-ca"
 new_bundle = current.rstrip() + "\n\n" + marker_b + "\n" + cluster + marker_e + "\n"
-path = pathlib.Path("/tmp/lab04-ca-certificates.crt")
-path.write_text(new_bundle, encoding="utf-8")
-# Confirm append
+out = work / "ca-certificates.crt"
+out.write_text(new_bundle, encoding="utf-8")
 fps2 = fingerprints(new_bundle)
 assert want in fps2, "append failed fingerprint check"
 print(f"prepared patched bundle certs={len(fps2)} (was {len(fps)})")
-pathlib.Path("/tmp/lab04-egress-ca-patched").write_text("patched\n", encoding="utf-8")
+status_path.write_text("patched\n", encoding="utf-8")
 PY
 
-if [[ "$(cat /tmp/lab04-egress-ca-patched)" == "already" ]]; then
+if [[ "$(cat "$work/status")" == "already" ]]; then
   exit 0
 fi
 
 kubectl --context "$ctx" -n ate-system create configmap egress-ca-bundle \
-  --from-file=ca-certificates.crt=/tmp/lab04-ca-certificates.crt \
+  --from-file=ca-certificates.crt="$work/ca-certificates.crt" \
   --dry-run=client -o yaml \
   | kubectl --context "$ctx" apply -f -
 
