@@ -40,8 +40,15 @@ for line in sys.stdin:
 '
 }
 
-echo "building host alwayson…"
-make build
+export GOPATH="${GOPATH:-$HOME/go}"
+export GOMODCACHE="${GOMODCACHE:-$HOME/go/pkg/mod}"
+export GOCACHE="${GOCACHE:-$HOME/.cache/go-build}"
+if [[ ! -x ./bin/alwayson ]]; then
+  echo "building host alwayson…"
+  make build
+else
+  echo "reusing existing ./bin/alwayson"
+fi
 
 # Stop a prior host scheduler on the same port if we started one earlier.
 if [[ -f "$evidence_dir/host.pid" ]]; then
