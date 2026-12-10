@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Lab 04 Prompt 03A: collect a bounded cluster report INSIDE the AX actor.
 
-Starts a pinned kubernetes-mcp-server child over stdio (Content-Length framing),
+Starts a pinned kubernetes-mcp-server child over stdio (newline-delimited JSON),
 calls allowlisted read-only tools, and writes /workspace/cluster-report.json.
-The host must not precompute or inject the report body.
+Tool texts are kubectl-style tables or YAML (not JSON). The host must not
+precompute or inject the report body.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import subprocess
 import sys
@@ -56,7 +58,6 @@ current-context: lab04-actor
         encoding="utf-8",
     )
     cfg.chmod(0o600)
-    # Drop secrets from the environment after writing the file.
     os.environ.pop("KUBE_TOKEN", None)
     os.environ.pop("KUBE_CA_DATA", None)
     os.environ["KUBECONFIG"] = str(cfg)
@@ -64,7 +65,7 @@ current-context: lab04-actor
 
 
 class MCPClient:
-    """Stdio MCP client using Content-Length framing (MCP standard)."""
+    """Stdio MCP client using newline-delimited JSON (kubernetes-mcp-server v0.1.3)."""
 
     def __init__(self, proc: subprocess.Popen[bytes]) -> None:
         self.proc = proc
@@ -76,27 +77,20 @@ class MCPClient:
         return self._id
 
     def _send(self, obj: dict) -> None:
-        raw = json.dumps(obj).encode()
-        frame = f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw
+        raw = (json.dumps(obj) + "\n").encode()
         assert self.proc.stdin is not None
-        self.proc.stdin.write(frame)
+        self.proc.stdin.write(raw)
         self.proc.stdin.flush()
 
     def _read_message(self, timeout: float = 60.0) -> dict:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if b"\r\n\r\n" in self._buf:
-                header_blob, rest = self._buf.split(b"\r\n\r\n", 1)
-                headers: dict[str, str] = {}
-                for line in header_blob.split(b"\r\n"):
-                    if b":" in line:
-                        k, v = line.split(b":", 1)
-                        headers[k.decode().strip().lower()] = v.decode().strip()
-                n = int(headers.get("content-length", "0"))
-                if len(rest) >= n:
-                    body, self._buf = rest[:n], rest[n:]
-                    return json.loads(body.decode())
-                # Incomplete body; keep waiting.
+            if b"\n" in self._buf:
+                line, self._buf = self._buf.split(b"\n", 1)
+                line = line.strip()
+                if not line:
+                    continue
+                return json.loads(line.decode())
             remaining = max(0.05, deadline - time.monotonic())
             r, _, _ = select.select([self.proc.stdout], [], [], remaining)
             if not r:
@@ -134,125 +128,74 @@ def tool_text(result: dict) -> str:
     for item in result.get("content") or []:
         if isinstance(item, dict) and item.get("type") == "text":
             parts.append(str(item.get("text") or ""))
-    if result.get("structuredContent") is not None:
-        parts.append(json.dumps(result["structuredContent"]))
     return "\n".join(parts)
 
 
-def parse_jsonish(text: str):
-    text = text.strip()
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        for start, end in (("{", "}"), ("[", "]")):
-            i, j = text.find(start), text.rfind(end)
-            if i >= 0 and j > i:
-                try:
-                    return json.loads(text[i : j + 1])
-                except json.JSONDecodeError:
-                    pass
-    return {"raw": text[:4000]}
+def _split_table(text: str) -> tuple[list[str], list[list[str]]]:
+    lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return [], []
+    header = re.split(r"\s{2,}", lines[0].strip())
+    rows: list[list[str]] = []
+    for ln in lines[1:]:
+        rows.append(re.split(r"\s{2,}", ln.strip()))
+    return header, rows
 
 
-def summarize_namespaces(payload) -> dict:
+def summarize_namespaces(text: str) -> dict:
+    header, rows = _split_table(text)
     names: list[str] = []
-    if isinstance(payload, dict):
-        if "raw" in payload and len(payload) == 1:
-            return {"count": 0, "names": [], "parse_error": True, "preview": str(payload["raw"])[:400]}
-        items = payload.get("items") or payload.get("namespaces") or payload.get("result") or []
-        if isinstance(items, list):
-            for it in items:
-                if isinstance(it, str):
-                    names.append(it)
-                elif isinstance(it, dict):
-                    n = it.get("name") or (it.get("metadata") or {}).get("name")
-                    if n:
-                        names.append(str(n))
-        # Some servers return {"namespace_list":[...]} or flat map.
-        for key in ("namespace_list", "NamespaceList"):
-            alt = payload.get(key)
-            if isinstance(alt, list):
-                for it in alt:
-                    if isinstance(it, str):
-                        names.append(it)
-                    elif isinstance(it, dict):
-                        n = it.get("name") or (it.get("metadata") or {}).get("name")
-                        if n:
-                            names.append(str(n))
-    elif isinstance(payload, list):
-        for it in payload:
-            if isinstance(it, str):
-                names.append(it)
-            elif isinstance(it, dict):
-                n = it.get("name") or (it.get("metadata") or {}).get("name")
-                if n:
-                    names.append(str(n))
-    names = sorted(set(names))
+    name_idx = next((i for i, h in enumerate(header) if h.upper() == "NAME"), 2 if len(header) > 2 else 0)
+    for row in rows:
+        if len(row) > name_idx:
+            names.append(row[name_idx])
+    names = sorted(set(n for n in names if n and n != "<none>"))
     return {"count": len(names), "names": names}
 
 
-def summarize_pods(payload) -> dict:
+def summarize_pods(text: str) -> dict:
+    header, rows = _split_table(text)
+    upper = [h.upper() for h in header]
+    name_idx = next((i for i, h in enumerate(upper) if h == "NAME"), None)
+    status_idx = next((i for i, h in enumerate(upper) if h == "STATUS"), None)
+    ns_idx = next((i for i, h in enumerate(upper) if h == "NAMESPACE"), None)
     phases: dict[str, int] = {}
     sample: list[dict] = []
-    items = []
-    if isinstance(payload, dict):
-        if "raw" in payload and len(payload) == 1:
-            return {"total": 0, "phases": {}, "sample": [], "parse_error": True, "preview": str(payload["raw"])[:400]}
-        items = payload.get("items") or payload.get("pods") or payload.get("result") or []
-    elif isinstance(payload, list):
-        items = payload
-    if not isinstance(items, list):
-        items = []
-    for it in items:
-        if not isinstance(it, dict):
+    for row in rows:
+        if name_idx is None or name_idx >= len(row):
             continue
-        meta = it.get("metadata") or {}
-        status = it.get("status") or {}
-        phase = status.get("phase") or it.get("phase") or "Unknown"
+        name = row[name_idx]
+        phase = row[status_idx] if status_idx is not None and status_idx < len(row) else "Unknown"
+        ns = row[ns_idx] if ns_idx is not None and ns_idx < len(row) else ""
         phases[phase] = phases.get(phase, 0) + 1
         if len(sample) < 25:
-            sample.append(
-                {
-                    "namespace": meta.get("namespace") or it.get("namespace") or "",
-                    "name": meta.get("name") or it.get("name") or "",
-                    "phase": phase,
-                }
-            )
+            sample.append({"namespace": ns, "name": name, "phase": phase})
     return {"total": sum(phases.values()), "phases": phases, "sample": sample}
 
 
-def summarize_events(payload) -> dict:
+def summarize_events(text: str) -> dict:
+    # kubernetes-mcp-server emits YAML-ish blocks after a comment header.
     reasons: dict[str, int] = {}
     markers: list[str] = []
-    items = []
-    if isinstance(payload, dict):
-        if "raw" in payload and len(payload) == 1:
-            raw = str(payload["raw"])
-            markers = [m for m in ["lab04-03a-fresh"] if m in raw]
-            return {
-                "count": 0,
-                "reasons": {},
-                "fresh_markers": markers,
-                "parse_error": True,
-                "preview": raw[:400],
-            }
-        items = payload.get("items") or payload.get("events") or payload.get("result") or []
-    elif isinstance(payload, list):
-        items = payload
-    if not isinstance(items, list):
-        items = []
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        reason = str(it.get("reason") or (it.get("metadata") or {}).get("reason") or "Unknown")
+    blocks = re.split(r"\n-\s+InvolvedObject:", text)
+    count = 0
+    for block in blocks[1:]:
+        count += 1
+        reason_m = re.search(r"^\s*Reason:\s*(.+)$", block, re.M)
+        message_m = re.search(r"^\s*Message:\s*(.+)$", block, re.M)
+        # Name may be under InvolvedObject after the split ate the key.
+        name_m = re.search(r"^\s*Name:\s*(.+)$", block, re.M)
+        reason = (reason_m.group(1).strip() if reason_m else "Unknown")
         reasons[reason] = reasons.get(reason, 0) + 1
-        note = str(it.get("message") or it.get("note") or "")
-        name = str((it.get("metadata") or {}).get("name") or it.get("name") or "")
-        if "lab04-03a-fresh" in note or "lab04-03a-fresh" in name:
-            markers.append(name or note[:120])
-    return {"count": len(items), "reasons": reasons, "fresh_markers": markers[:10]}
+        message = message_m.group(1).strip() if message_m else ""
+        name = name_m.group(1).strip() if name_m else ""
+        if "lab04-03a-fresh" in message or "lab04-03a-fresh" in name or "lab04-03a-fresh" in block:
+            markers.append(name or message[:120] or "marker")
+    # Also catch marker if events were listed without InvolvedObject split.
+    if not markers and "lab04-03a-fresh" in text:
+        for m in re.findall(r"lab04-03a-fresh-[0-9T:-]+", text):
+            markers.append(m)
+    return {"count": count, "reasons": reasons, "fresh_markers": sorted(set(markers))[:10]}
 
 
 def main() -> None:
@@ -294,23 +237,18 @@ def main() -> None:
             die(f"MCP tools missing; have={sorted(tools)}")
 
         observed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        calls: dict[str, dict] = {}
+        target_ns = os.environ.get("LAB04_REPORT_NAMESPACE", "lab04-alwayson")
+        texts: dict[str, str] = {}
         for name, args in [
             ("namespaces_list", {}),
-            ("pods_list_in_namespace", {"namespace": os.environ.get("LAB04_REPORT_NAMESPACE", "lab04-alwayson")}),
-            ("events_list", {"namespace": os.environ.get("LAB04_REPORT_NAMESPACE", "lab04-alwayson")}),
+            ("pods_list_in_namespace", {"namespace": target_ns}),
+            ("events_list", {"namespace": target_ns}),
         ]:
             result = client.request("tools/call", {"name": name, "arguments": args})
             if result.get("isError"):
                 die(f"MCP tool {name} returned isError: {tool_text(result)[:500]}")
-            text = tool_text(result)
-            calls[name] = {
-                "text_len": len(text),
-                "preview": text[:500],
-                "parsed": parse_jsonish(text),
-            }
+            texts[name] = tool_text(result)
 
-        target_ns = os.environ.get("LAB04_REPORT_NAMESPACE", "lab04-alwayson")
         report = {
             "schema": "lab04-actor-cluster-report/v1",
             "source": "ax-actor-kubernetes-mcp",
@@ -318,23 +256,18 @@ def main() -> None:
             "mcp_protocol": init.get("protocolVersion") or PROTOCOL,
             "observed_at": observed_at,
             "namespace_focus": target_ns,
-            "namespaces": summarize_namespaces(calls["namespaces_list"]["parsed"]),
-            "pods": summarize_pods(calls["pods_list_in_namespace"]["parsed"]),
-            "events": summarize_events(calls["events_list"]["parsed"]),
-            "tool_previews": {
-                k: {"text_len": v["text_len"], "preview": v["preview"]} for k, v in calls.items()
-            },
+            "namespaces": summarize_namespaces(texts["namespaces_list"]),
+            "pods": summarize_pods(texts["pods_list_in_namespace"]),
+            "events": summarize_events(texts["events_list"]),
+            "tool_previews": {k: v[:400] for k, v in texts.items()},
             "notes": [
                 "Collected inside the AX Task actor via stdio MCP; not host-precomputed.",
-                "Pod phase counts are not readiness. Secret resources remain denied by MCP config and RBAC.",
+                "Pod STATUS from MCP tables is not readiness. Secret resources remain denied.",
             ],
         }
-        # Require a non-empty observation for acceptance.
-        if report["namespaces"]["count"] == 0 and report["pods"]["total"] == 0:
-            die(
-                "empty observation; previews="
-                + json.dumps(report["tool_previews"])[:1500]
-            )
+        if report["namespaces"]["count"] == 0 or report["pods"]["total"] == 0:
+            die("empty observation; previews=" + json.dumps(report["tool_previews"])[:1500])
+
         REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
         REPORT_PATH.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"wrote {REPORT_PATH}", flush=True)
