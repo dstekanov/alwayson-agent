@@ -1,0 +1,28 @@
+=== RUN   TestStatusWorkflowDoesNotRunActivityBeforeTimer
+2026/12/14 20:47:20 DEBUG Auto fire timer TimerID 0 TimerDuration 4m59s TimeSkipped 4m59s
+2026/12/14 20:47:20 DEBUG Auto fire timer TimerID 2 TimerDuration 5m0s TimeSkipped 1s
+2026/12/14 20:47:21 DEBUG handleActivityResult: *workflowservice.RespondActivityTaskCompletedRequest. ActivityID 3 ActivityType CollectStatusActivity
+--- PASS: TestStatusWorkflowDoesNotRunActivityBeforeTimer (0.11s)
+=== RUN   TestStatusWorkflowRunsActivityAfterTimerAndReturnsSnapshot
+2026/12/14 20:47:21 DEBUG Auto fire timer TimerID 1 TimerDuration 5m0s TimeSkipped 5m0s
+2026/12/14 20:47:21 DEBUG handleActivityResult: *workflowservice.RespondActivityTaskCompletedRequest. ActivityID 2 ActivityType CollectStatusActivity
+--- PASS: TestStatusWorkflowRunsActivityAfterTimerAndReturnsSnapshot (0.00s)
+=== RUN   TestStatusWorkflowRejectsInvalidInput
+--- PASS: TestStatusWorkflowRejectsInvalidInput (0.00s)
+=== RUN   TestStatusWorkflowPropagatesActivityFailure
+2026/12/14 20:47:21 DEBUG Auto fire timer TimerID 1 TimerDuration 1s TimeSkipped 1s
+2026/12/14 20:47:21 ERROR Activity error. WorkflowID default-test-workflow-id RunID default-test-run-id ActivityType CollectStatusActivity Attempt 1 Error synthetic collection failure
+2026/12/14 20:47:21 DEBUG Auto fire timer TimerID 3 TimerDuration 1s TimeSkipped 1s
+2026/12/14 20:47:21 ERROR Activity error. WorkflowID default-test-workflow-id RunID default-test-run-id ActivityType CollectStatusActivity Attempt 2 Error synthetic collection failure
+2026/12/14 20:47:21 DEBUG Auto fire timer TimerID 4 TimerDuration 2s TimeSkipped 2s
+2026/12/14 20:47:21 ERROR Activity error. WorkflowID default-test-workflow-id RunID default-test-run-id ActivityType CollectStatusActivity Attempt 3 Error synthetic collection failure
+2026/12/14 20:47:21 DEBUG handleActivityResult: *workflowservice.RespondActivityTaskFailedRequest. ActivityID 2 ActivityType CollectStatusActivity
+--- PASS: TestStatusWorkflowPropagatesActivityFailure (0.00s)
+=== RUN   TestCollectStatusActivityReadsDeploymentAndMarker
+--- PASS: TestCollectStatusActivityReadsDeploymentAndMarker (0.00s)
+=== RUN   TestDuplicateOpenBookingAtTemporalServer
+    status_test.go:200: first open booking workflow_id=lab05-status-6d9108d9ef55f78b4cd6ad645bbd52ad8ee9e18cf89089ac7734d32a5284c6e4 run_id=01a2764f-5826-7f41-9e46-cb865a6c767d
+    status_test.go:228: Temporal Server returned the same open execution for the duplicate: workflow_id=lab05-status-6d9108d9ef55f78b4cd6ad645bbd52ad8ee9e18cf89089ac7734d32a5284c6e4 run_id=01a2764f-5826-7f41-9e46-cb865a6c767d
+--- PASS: TestDuplicateOpenBookingAtTemporalServer (0.05s)
+PASS
+ok  	github.com/dstekanov/alwayson-learn/internal/lab05	0.189s

@@ -1,0 +1,26 @@
+ok  	github.com/dstekanov/alwayson-learn/cmd/alwayson	3.395s
+?   	github.com/dstekanov/alwayson-learn/cmd/lab05-status	[no test files]
+ok  	github.com/dstekanov/alwayson-learn/internal/analyzer	4.295s
+ok  	github.com/dstekanov/alwayson-learn/internal/catalog	1.101s
+ok  	github.com/dstekanov/alwayson-learn/internal/chat	0.541s
+ok  	github.com/dstekanov/alwayson-learn/internal/config	2.398s
+ok  	github.com/dstekanov/alwayson-learn/internal/controller	5.375s
+ok  	github.com/dstekanov/alwayson-learn/internal/gemini	1.640s
+ok  	github.com/dstekanov/alwayson-learn/internal/issue	2.707s
+ok  	github.com/dstekanov/alwayson-learn/internal/knowledge	2.897s
+ok  	github.com/dstekanov/alwayson-learn/internal/kube	4.345s
+ok  	github.com/dstekanov/alwayson-learn/internal/lab04	3.121s
+ok  	github.com/dstekanov/alwayson-learn/internal/lab05	3.853s
+ok  	github.com/dstekanov/alwayson-learn/internal/logger	3.922s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/client	3.832s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/route	3.391s
+ok  	github.com/dstekanov/alwayson-learn/internal/mcp/server	3.095s
+?   	github.com/dstekanov/alwayson-learn/internal/observe	[no test files]
+ok  	github.com/dstekanov/alwayson-learn/internal/predict	2.820s
+ok  	github.com/dstekanov/alwayson-learn/internal/prompt	2.877s
+ok  	github.com/dstekanov/alwayson-learn/internal/reflection	3.853s
+ok  	github.com/dstekanov/alwayson-learn/internal/rules	3.181s
+ok  	github.com/dstekanov/alwayson-learn/internal/ui	2.977s
+ok  	github.com/dstekanov/alwayson-learn/internal/usage	2.681s
+?   	github.com/dstekanov/alwayson-learn/internal/version	[no test files]
+ok  	github.com/dstekanov/alwayson-learn/internal/xray	2.898s

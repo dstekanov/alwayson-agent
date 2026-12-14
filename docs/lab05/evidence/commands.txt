@@ -1,0 +1,35 @@
+# Commands run for the Lab05 MAX live workflow. The commands were issued in
+# Codespace lab05-temporal-demo-7w9xx7rw5x3pvg7 over its private SSH tunnel.
+
+kubectl --context kind-abox -n temporal create configmap lab05-marker-20261214-204228 --from-literal=marker=before-20261214-204228
+
+./bin/lab05-status worker --temporal-address 127.0.0.1:7233 --temporal-namespace default --task-queue lab05-status --kube-context kind-abox --kubeconfig /workspaces/abox/bootstrap/abox-config
+
+./bin/lab05-status schedule --temporal-address 127.0.0.1:7233 --temporal-namespace default --task-queue lab05-status --request-id lab05-20261214-204228 --namespace temporal --target-kind Deployment --target-name temporal --marker-configmap lab05-marker-20261214-204228 --marker-key marker --delay 5m
+
+kubectl --context kind-abox -n temporal exec deploy/temporal -- temporal workflow show --workflow-id lab05-status-68e70b9ec873711d06969f7e9f5a72546cbdd580badb535afced81d10a526756 --run-id 01a2764b-a27e-7b56-8bce-126cbcdca77c --output json
+
+# Stop only the owned worker with Ctrl-C at 20:43:56Z. Apply the synthetic
+# marker update from marker-update.yaml using kubectl apply -f -:
+kubectl --context kind-abox -n temporal apply -f -
+
+# Capture history while the worker is stopped, after TimerFired.
+kubectl --context kind-abox -n temporal exec deploy/temporal -- temporal workflow show --workflow-id lab05-status-68e70b9ec873711d06969f7e9f5a72546cbdd580badb535afced81d10a526756 --run-id 01a2764b-a27e-7b56-8bce-126cbcdca77c --output json
+
+# Restart the same worker command above at 20:48:57Z.
+./bin/lab05-status result --temporal-address 127.0.0.1:7233 --temporal-namespace default --request-id lab05-20261214-204228 --wait-timeout 1m
+
+# Capture final history after WorkflowExecutionCompleted.
+kubectl --context kind-abox -n temporal exec deploy/temporal -- temporal workflow show --workflow-id lab05-status-68e70b9ec873711d06969f7e9f5a72546cbdd580badb535afced81d10a526756 --run-id 01a2764b-a27e-7b56-8bce-126cbcdca77c --output json
+
+# Stop the owned worker with Ctrl-C after completion.
+
+# Automated verification (run from the personal repository root):
+go test ./... -count=1
+go vet ./...
+make build
+go build -trimpath -o ./bin/lab05-status ./cmd/lab05-status
+
+# Duplicate-open test against the real Temporal Server in this Codespace:
+cd /workspaces/alwayson-agent-lab05
+GOTOOLCHAIN=auto go test -count=1 -v ./internal/lab05 -args -lab05-temporal-test-address=127.0.0.1:7233

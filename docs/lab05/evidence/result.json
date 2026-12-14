@@ -1,0 +1,46 @@
+{
+  "request_id": "lab05-20261214-204228",
+  "workflow_id": "lab05-status-68e70b9ec873711d06969f7e9f5a72546cbdd580badb535afced81d10a526756",
+  "run_id": "01a2764b-a27e-7b56-8bce-126cbcdca77c",
+  "requested_at": "2026-12-14T20:43:17.995751972Z",
+  "due_at": "2026-12-14T20:48:18.024824887Z",
+  "observation": {
+    "namespace": "temporal",
+    "target": {
+      "api_version": "apps/v1",
+      "kind": "Deployment",
+      "name": "temporal"
+    },
+    "target_status": {
+      "observed_generation": 1,
+      "replicas": 1,
+      "updated_replicas": 1,
+      "ready_replicas": 1,
+      "available_replicas": 1,
+      "unavailable_replicas": 0,
+      "conditions": [
+        {
+          "type": "Available",
+          "status": "True",
+          "reason": "MinimumReplicasAvailable",
+          "message": "Deployment has minimum availability.",
+          "last_update_time": "2026-12-14T20:17:47Z",
+          "last_transition_time": "2026-12-14T20:17:47Z"
+        },
+        {
+          "type": "Progressing",
+          "status": "True",
+          "reason": "NewReplicaSetAvailable",
+          "message": "ReplicaSet \"temporal-fdfbfd9d\" has successfully progressed.",
+          "last_update_time": "2026-12-14T20:17:47Z",
+          "last_transition_time": "2026-12-14T20:17:22Z"
+        }
+      ]
+    },
+    "marker_config_map": "lab05-marker-20261214-204228",
+    "marker_key": "marker",
+    "marker_value": "after-20261214-204228",
+    "marker_resource_version": "10258",
+    "observed_at": "2026-12-14T20:48:57.878056639Z"
+  }
+}

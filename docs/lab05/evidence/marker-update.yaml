@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lab05-marker-20261214-204228
+  namespace: temporal
+data:
+  marker: after-20261214-204228

@@ -2130,3 +2130,13 @@ Appended verified kube-root-ca (`sha256=35:1C:E6:…`) to `ate-system/egress-ca-
 Date: 2026-12-10
 
 Replaced P0 host-precomputed `CLUSTER_REPORT` with due-time dispatch of the verified ate-secret Actor. Host scheduler (`ALWAYSON_LAB04_AX=1`) books via chat, waits five minutes, applies Actor Task, polls `RESULT.json` via `ax ssh <task>`, returns the MCP report through `cluster report status`. Live task `lab04-sched-20261210-220247` observed mid-wait marker `lab04-03a-fresh-20261210-220247`; report sha256 `40ce57b3…`. Evidence: `docs/lab04/prompt-03b-scheduled-report.md`.
+
+## Lab 05 — Prompt 02 MAX Durable Temporal Status Workflow
+
+Date: 2026-12-14
+
+Implemented a standalone `lab05-status` CLI and deterministic Temporal `StatusWorkflow`. It retains the client's `requested_at`, calculates `due_at` with `workflow.Now()`, waits on a durable five-minute timer, and then runs a bounded-retry, read-only Kubernetes Activity. Added unit tests, a real-Temporal duplicate-open integration test, and an operator runbook.
+
+Live experiment PASS on the existing Lab05 Codespace: Workflow ID `lab05-status-68e70b9ec873711d06969f7e9f5a72546cbdd580badb535afced81d10a526756`, Run ID `01a2764b-a27e-7b56-8bce-126cbcdca77c`. The worker stopped at 20:43:56Z; Temporal fired the timer at 20:48:18.044Z while it was stopped; after restart at 20:48:57Z, the same execution collected the updated marker and completed at 20:48:57.892Z. The final history contains exactly one Activity schedule/start/completion. No exactly-once external side-effect guarantee is claimed.
+
+Verification: `go test ./... -count=1`, real-Temporal duplicate-open test, `go vet ./...`, `make build`, and the standalone `lab05-status` build all passed. Go 1.27.4, Temporal SDK 1.52.0, Kubernetes 1.37.0, and Temporal image 1.10.2 were observed. Always-on's pre-existing missing-provider-ConfigMap blocker remains outside this workflow; no provider calls were made. Evidence is in `docs/lab05/evidence/`.
